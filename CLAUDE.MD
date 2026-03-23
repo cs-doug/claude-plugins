@@ -20,7 +20,7 @@ No traditional build/test/lint pipeline exists — the project is configuration-
 
 ## Architecture
 
-This repo implements a **25-agent AI engineering team** for Claude Code and GitHub Copilot. Agents cover the full software engineering lifecycle across 7 plugin domains.
+This repo implements a **26-agent AI engineering team** for Claude Code and GitHub Copilot. Agents cover the full software engineering lifecycle across 7 plugin domains.
 
 ### Plugin Structure
 
@@ -48,7 +48,7 @@ Invoke with `/plugin:agent-name` or let Claude auto-select based on task keyword
 
 ### Commands & Orchestrators
 
-**12 commands** across domains (e.g., `/leadership:create-prd`, `/architecture:create-tdd`, `/engineering:code-review`).
+**13 commands** across domains (e.g., `/leadership:create-prd`, `/architecture:create-tdd`, `/engineering:code-review`, `/engineering:pr-review`).
 
 **8 orchestrators** in `plugins/orchestrators/commands/` chain multiple agents sequentially:
 - `prd-workflow` → PM → Tech Architect → Scrum Master

@@ -2,7 +2,7 @@
   "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
   "name": "corestack-agent-team",
   "version": "1.0.0",
-  "description": "A 25-member AI agent team covering leadership, architecture, cloud, engineering, platform, and marketing — designed for Claude Code and GitHub Copilot",
+  "description": "A 26-member AI agent team covering leadership, architecture, cloud, engineering, platform, and marketing — designed for Claude Code and GitHub Copilot",
   "owner": {
     "name": "CoreStack AI Agent Team",
     "email": "vidyasagarkarnati@github.com"
@@ -32,8 +32,8 @@
     {
       "name": "engineering",
       "source": "./plugins/engineering",
-      "description": "Engineering agents: Full-Stack Developer, QA Engineer, MongoDB DBA, Prompt Engineer, Release Manager, Technical Writer, Test Coverage Agent",
-      "version": "1.0.0",
+      "description": "Engineering agents: Full-Stack Developer, QA Engineer, MongoDB DBA, Prompt Engineer, Release Manager, Technical Writer, Test Coverage Agent, PR Reviewer",
+      "version": "1.1.0",
       "category": "development"
     },
     {

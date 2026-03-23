@@ -1,6 +1,6 @@
 # AI Agent Team
 
-A team of **25 specialized AI agents** covering the full software engineering lifecycle — from strategy and architecture to development, testing, deployment, and marketing. Works on both **Claude Code** (primary) and **GitHub Copilot** (secondary) without maintaining duplicate configurations.
+A team of **26 specialized AI agents** covering the full software engineering lifecycle — from strategy and architecture to development, testing, deployment, and marketing. Works on both **Claude Code** (primary) and **GitHub Copilot** (secondary) without maintaining duplicate configurations.
 
 ---
 
@@ -43,6 +43,7 @@ A team of **25 specialized AI agents** covering the full software engineering li
 | Release Manager | Sonnet | Versioning, changelogs, deployment coordination |
 | Technical Writer | Haiku | API docs, HOWTOs, runbooks, READMEs |
 | Test Coverage Agent | Sonnet | Coverage audits, gap analysis, test generation |
+| PR Reviewer | Sonnet | Azure DevOps PR reviews, diff analysis, line-level comments |
 
 ### Platform (2 agents)
 | Agent | Model | Role |
@@ -92,6 +93,7 @@ Commands are namespaced by plugin. Use `/plugin:command` syntax in Claude Code.
 | `/engineering:release-notes` | engineering | Generate release notes from git log |
 | `/engineering:document` | engineering | Generate API docs, HOWTOs, READMEs, or runbooks |
 | `/engineering:coverage-audit` | engineering | Audit test coverage and generate missing tests |
+| `/engineering:pr-review` | engineering | Review an Azure DevOps PR and post line-level comments |
 
 ---
 
@@ -125,9 +127,9 @@ Commands are namespaced by plugin. Use `/plugin:command` syntax in Claude Code.
 │   │   └── commands/              # cost-estimate, deploy
 │   ├── engineering/               # /engineering:* commands
 │   │   ├── .claude-plugin/plugin.json
-│   │   ├── agents/                # 7 agents (Full-Stack, QA, MongoDB DBA, Prompt, Release, Writer, Test Coverage)
+│   │   ├── agents/                # 8 agents (Full-Stack, QA, MongoDB DBA, Prompt, Release, Writer, Test Coverage, PR Reviewer)
 │   │   ├── skills/                # mongodb, prompt-engineering, test-coverage
-│   │   └── commands/              # code-review, bug-fix, release-notes, document, coverage-audit
+│   │   └── commands/              # code-review, bug-fix, release-notes, document, coverage-audit, pr-review
 │   ├── platform/
 │   │   ├── .claude-plugin/plugin.json
 │   │   ├── agents/                # 2 agents (Corestack, FinOps)
@@ -147,7 +149,16 @@ Commands are namespaced by plugin. Use `/plugin:command` syntax in Claude Code.
 │   └── marketplace.json           # Plugin registry (references all 7 plugin.json manifests)
 ├── scripts/
 │   ├── setup-symlinks.sh          # One-time setup after clone
-│   └── sync-commands.sh           # Sync plugin commands → Copilot prompts
+│   ├── sync-commands.sh           # Sync plugin commands → Copilot prompts
+│   ├── ado_pr_review.py           # PR review: list PRs, fetch git diff, post line-level comments
+│   ├── ado_create_feature.py      # Create ADO Features
+│   ├── ado_create_userstory.py    # Create ADO User Stories
+│   ├── ado_create_task.py         # Create ADO Tasks
+│   ├── ado_sprint_status.py       # Sprint burndown and health report
+│   ├── ado_weekly_status.py       # Weekly leadership status email
+│   ├── ado_capacity_plan.py       # Team capacity vs. workload
+│   ├── ado_bulk_create.py         # Bulk Feature→Story→Task from JSON
+│   └── requirements.txt           # Python dependencies (azure-devops)
 ├── docs/                          # Usage guides with real-world examples
 │   ├── agents.md                  # All 25 agents with use cases
 │   ├── commands.md                # All 12 commands with scenarios
@@ -222,7 +233,7 @@ The `scripts/setup-symlinks.sh` script wires everything up after clone. The `scr
 
 | Doc | Contents |
 |-----|----------|
-| [docs/agents.md](docs/agents.md) | Usage guide for all 25 agents with real-world examples |
+| [docs/agents.md](docs/agents.md) | Usage guide for all 26 agents with real-world examples |
 | [docs/commands.md](docs/commands.md) | Reference for all 12 slash commands with scenarios |
 | [docs/orchestrators.md](docs/orchestrators.md) | Multi-agent workflow guide with end-to-end examples |
 | [INSTRUCTIONS.MD](INSTRUCTIONS.MD) | Installation, setup, and configuration guide |

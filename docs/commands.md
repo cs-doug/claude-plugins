@@ -1,6 +1,6 @@
 # Command Reference
 
-Detailed usage guide for all 12 slash commands. Each command is namespaced by plugin — use `/plugin:command` syntax in Claude Code.
+Detailed usage guide for all 13 slash commands. Each command is namespaced by plugin — use `/plugin:command` syntax in Claude Code.
 
 ---
 
@@ -437,6 +437,50 @@ Output: Checkout module at 67%, generates 8 Jest tests covering: validation edge
 
 ---
 
+### `/engineering:pr-review`
+**Plugin:** engineering | **Argument:** `[<pr-url>] [--pr-id <id> --repo <name> --project <name>] [--focus security|performance|quality]`
+
+Reviews an Azure DevOps pull request end-to-end: fetches the git diff, analyzes changes across five dimensions (security, correctness, performance, quality, test coverage), presents findings grouped by severity, then posts line-level comments directly to the ADO PR with human confirmation.
+
+**Usage:**
+```bash
+/engineering:pr-review https://dev.azure.com/org/project/_git/repo/pullrequest/456
+/engineering:pr-review --pr-id 456 --repo myrepo --project myproject
+/engineering:pr-review --focus security <pr-url>
+/engineering:pr-review   # lists your assigned PRs to choose from
+```
+
+**Environment required:**
+```bash
+export AZURE_DEVOPS_ORG_URL="https://dev.azure.com/your-org"
+export AZURE_PERSONAL_ACCESS_TOKEN="your-pat"  # Code (Read) + PR Threads (Read+Write)
+export AZURE_DEVOPS_PROJECT="YourProject"
+```
+
+**Real-world scenarios:**
+
+*Scenario 1 — Review a specific PR before merge:*
+```
+/engineering:pr-review https://dev.azure.com/myorg/myproject/_git/api-service/pullrequest/456
+```
+Output: PR context (author, branches, 5 files changed), findings grouped by severity (2 critical security issues, 1 warning N+1 query, 2 suggestions), human-in-the-loop prompt asking which severity levels to post, line-level comments added directly to the PR thread.
+
+*Scenario 2 — List and pick from your assigned PRs:*
+```
+/engineering:pr-review
+```
+Output: Numbered table of active PRs where you are a reviewer. Select one, then proceeds with full review workflow.
+
+*Scenario 3 — Security-focused review:*
+```
+/engineering:pr-review --focus security https://dev.azure.com/myorg/myproject/_git/auth-service/pullrequest/789
+```
+Output: Extra scrutiny on OWASP Top 10, missing auth checks, credential exposure, injection risks — in addition to standard review dimensions.
+
+**Output:** Structured findings report (CRITICAL / WARNING / SUGGESTION / NIT), comment posting plan, line-level ADO PR comments, final summary (N posted, overall recommendation: Approve / Request Changes / Approve with Suggestions).
+
+---
+
 ## Azure DevOps Plugin Commands
 
 ### `/azuredevops:import-workitems`
@@ -599,6 +643,7 @@ Generates a weekly progress report (completed, in-progress, blocked, upcoming) r
 | `/engineering:release-notes` | engineering | Formatted release notes |
 | `/engineering:document` | engineering | API docs / HOWTO / README / runbook |
 | `/engineering:coverage-audit` | engineering | Coverage report + generated tests |
+| `/engineering:pr-review` | engineering | ADO PR review with line-level comments |
 | `/azuredevops:import-workitems` | azuredevops | Bulk Feature→Story→Task creation from PRD/TDD or ad-hoc |
 | `/azuredevops:create-feature` | azuredevops | Single Feature + Stories + Tasks hierarchy |
 | `/azuredevops:create-userstory` | azuredevops | Single User Story with parent Feature link |

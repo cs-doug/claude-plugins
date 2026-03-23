@@ -1,6 +1,6 @@
 # Agent Usage Guide
 
-Real-world use cases for all 25 agents. Agents activate automatically based on your prompt, or invoke them explicitly with `Use the <agent-name> agent to...`.
+Real-world use cases for all 26 agents. Agents activate automatically based on your prompt, or invoke them explicitly with `Use the <agent-name> agent to...`.
 
 ---
 
@@ -609,6 +609,45 @@ Coverage audits, gap analysis, automated test generation. Use when coverage is b
 "We added 3 new API endpoints last week. Check if they have test coverage and generate integration tests for any that don't."
 
 "Generate a coverage heatmap report showing: files with 0% coverage, files that changed in the last 30 days with coverage < 50%."
+```
+
+---
+
+### PR Reviewer
+**Model:** Sonnet | **Plugin:** `engineering`
+
+Azure DevOps PR code reviews with line-level comment posting. Use when you need to review a PR, get structured findings across security/correctness/performance/quality dimensions, and post review comments directly to the ADO PR thread — just as a senior engineer would.
+
+**When to use:**
+- Reviewing a specific ADO pull request before merge
+- Listing all active PRs where you are a reviewer
+- Getting security, correctness, performance, or quality analysis on changed code
+- Posting line-level review comments to an ADO PR
+
+**Real-world examples:**
+```
+"Review this PR: https://dev.azure.com/myorg/myproject/_git/myrepo/pullrequest/456"
+
+"List my open ADO pull requests and review the most urgent one."
+
+"Review PR #789 in the api-service repo, focusing on security issues."
+
+"Review PR #123 and post all critical and warning findings as comments."
+```
+
+**Invocation:**
+```bash
+/engineering:pr-review https://dev.azure.com/org/project/_git/repo/pullrequest/456
+/engineering:pr-review --pr-id 456 --repo myrepo --project myproject
+/engineering:pr-review --focus security <pr-url>
+/engineering:pr-review   # lists your assigned PRs to pick from
+```
+
+**Environment required:**
+```bash
+export AZURE_DEVOPS_ORG_URL="https://dev.azure.com/your-org"
+export AZURE_PERSONAL_ACCESS_TOKEN="your-pat"  # Code (Read) + PR Threads (Read+Write)
+export AZURE_DEVOPS_PROJECT="YourProject"
 ```
 
 ---
