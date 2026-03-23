@@ -104,8 +104,8 @@ Architecture decisions are auto-appended here by the `/architecture:update-archi
 
 | Doc | Contents |
 |-----|----------|
-| [docs/agents.md](docs/agents.md) | All 25 agents with real-world use cases and invocation examples |
-| [docs/commands.md](docs/commands.md) | All 12 slash commands with scenarios and output descriptions |
+| [docs/agents.md](docs/agents.md) | All 27 agents with real-world use cases and invocation examples |
+| [docs/commands.md](docs/commands.md) | All 13 slash commands with scenarios and output descriptions |
 | [docs/orchestrators.md](docs/orchestrators.md) | All 8 orchestrator workflows with end-to-end examples |
 
 ---
@@ -159,6 +159,9 @@ Commands are namespaced by plugin. Type `/plugin:command`:
 /engineering:release-notes --from v1.3.0 --to HEAD --format slack
 /engineering:document --type api --path src/routes/orders.ts
 /engineering:coverage-audit --threshold 80 --path src/
+/engineering:pr-review https://dev.azure.com/org/project/_git/repo/pullrequest/456
+/engineering:pr-fix-comments https://dev.azure.com/org/project/_git/repo/pullrequest/456
+/engineering:pr-fix-comments --review --pr-id 456 --repo myrepo --project myproject
 ```
 
 ### In GitHub Copilot

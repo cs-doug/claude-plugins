@@ -652,6 +652,69 @@ export AZURE_DEVOPS_PROJECT="YourProject"
 
 ---
 
+### PR Comment Resolver
+**Model:** Sonnet | **Plugin:** `engineering`
+
+Closes the review loop on Azure DevOps pull requests. Fetches every open/active review thread, optionally layers in a fresh AI code review, walks you through each comment one by one, applies targeted code fixes, and immediately marks each resolved thread as `fixed` in ADO. Designed to work both interactively and non-interactively (subagent/CI mode).
+
+**When to use:**
+- Fixing reviewer comments after a PR review (yours or from `pr-reviewer`)
+- Actioning all open threads on a PR in one pass without hunting through ADO manually
+- Running a combined "fix + review" pass: address existing feedback and catch new issues together
+- Non-interactive mode in orchestrators: fix all open comments automatically
+
+**Real-world examples:**
+```
+"Fix the open comments on PR #456."
+
+"Address the review feedback on https://dev.azure.com/myorg/proj/_git/repo/pullrequest/456"
+
+"Go through each open PR comment and ask me what to fix."
+
+"Fix all open comments on PR #789 and also run a code review while you're at it."
+```
+
+**Invocation:**
+```bash
+# Interactive — walk through each comment and decide
+/engineering:pr-fix-comments https://dev.azure.com/org/project/_git/repo/pullrequest/456
+
+# Fix by explicit PR coordinates
+/engineering:pr-fix-comments --pr-id 456 --repo myrepo --project myproject
+
+# Fix + also run an AI code review pass
+/engineering:pr-fix-comments --review https://dev.azure.com/org/project/_git/repo/pullrequest/456
+
+# Non-interactive: fix ALL open comments, skip code review (subagent/CI use)
+/engineering:pr-fix-comments --all --no-review --pr-id 456 --repo myrepo --project myproject
+
+# List and select a PR to fix
+/engineering:pr-fix-comments
+```
+
+**What the workflow does:**
+1. Fetches all active (unresolved) PR threads via `get-pr-comments`
+2. Optionally runs a full 5-dimension code review and appends `[NEW]` AI findings
+3. For each comment: shows full text, author, file:line → asks `"Fix? [yes/skip/stop]"`
+4. On `yes`: reads the file → applies a targeted `Edit` → calls `resolve-thread` to mark it fixed in ADO
+5. Prints a final summary: fixed/skipped/remaining counts + PR link
+
+**Environment required:**
+```bash
+export AZURE_DEVOPS_ORG_URL="https://dev.azure.com/your-org"
+export AZURE_PERSONAL_ACCESS_TOKEN="your-pat"  # Code (Read) + PR Threads (Read+Write)
+export AZURE_DEVOPS_PROJECT="YourProject"
+```
+
+**Flags:**
+| Flag | Effect |
+|------|--------|
+| `--review` | Always run AI code review and add new findings (no prompt) |
+| `--no-review` | Skip code review step entirely (no prompt) |
+| `--all` | Fix all open comments non-interactively (good for subagent use) |
+
+---
+
 ## Platform Plugin
 
 ### Corestack Expert

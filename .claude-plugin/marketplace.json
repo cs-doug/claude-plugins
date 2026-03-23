@@ -32,8 +32,8 @@
     {
       "name": "engineering",
       "source": "./plugins/engineering",
-      "description": "Engineering agents: Full-Stack Developer, QA Engineer, MongoDB DBA, Prompt Engineer, Release Manager, Technical Writer, Test Coverage Agent, PR Reviewer",
-      "version": "1.1.0",
+      "description": "Engineering agents: Full-Stack Developer, QA Engineer, MongoDB DBA, Prompt Engineer, Release Manager, Technical Writer, Test Coverage Agent, PR Reviewer, PR Comment Resolver",
+      "version": "1.2.0",
       "category": "development"
     },
     {

@@ -1,6 +1,6 @@
 # AI Agent Team
 
-A team of **26 specialized AI agents** covering the full software engineering lifecycle — from strategy and architecture to development, testing, deployment, and marketing. Works on both **Claude Code** (primary) and **GitHub Copilot** (secondary) without maintaining duplicate configurations.
+A team of **27 specialized AI agents** covering the full software engineering lifecycle — from strategy and architecture to development, testing, deployment, and marketing. Works on both **Claude Code** (primary) and **GitHub Copilot** (secondary) without maintaining duplicate configurations.
 
 ---
 
@@ -44,6 +44,7 @@ A team of **26 specialized AI agents** covering the full software engineering li
 | Technical Writer | Haiku | API docs, HOWTOs, runbooks, READMEs |
 | Test Coverage Agent | Sonnet | Coverage audits, gap analysis, test generation |
 | PR Reviewer | Sonnet | Azure DevOps PR reviews, diff analysis, line-level comments |
+| PR Comment Resolver | Sonnet | Fetch open PR threads, fix code per reviewer feedback, auto-resolve threads |
 
 ### Platform (2 agents)
 | Agent | Model | Role |
@@ -94,6 +95,7 @@ Commands are namespaced by plugin. Use `/plugin:command` syntax in Claude Code.
 | `/engineering:document` | engineering | Generate API docs, HOWTOs, READMEs, or runbooks |
 | `/engineering:coverage-audit` | engineering | Audit test coverage and generate missing tests |
 | `/engineering:pr-review` | engineering | Review an Azure DevOps PR and post line-level comments |
+| `/engineering:pr-fix-comments` | engineering | Fetch open PR threads, fix code per comments, auto-resolve threads |
 
 ---
 
@@ -127,9 +129,9 @@ Commands are namespaced by plugin. Use `/plugin:command` syntax in Claude Code.
 │   │   └── commands/              # cost-estimate, deploy
 │   ├── engineering/               # /engineering:* commands
 │   │   ├── .claude-plugin/plugin.json
-│   │   ├── agents/                # 8 agents (Full-Stack, QA, MongoDB DBA, Prompt, Release, Writer, Test Coverage, PR Reviewer)
+│   │   ├── agents/                # 9 agents (Full-Stack, QA, MongoDB DBA, Prompt, Release, Writer, Test Coverage, PR Reviewer, PR Comment Resolver)
 │   │   ├── skills/                # mongodb, prompt-engineering, test-coverage
-│   │   └── commands/              # code-review, bug-fix, release-notes, document, coverage-audit, pr-review
+│   │   └── commands/              # code-review, bug-fix, release-notes, document, coverage-audit, pr-review, pr-fix-comments
 │   ├── platform/
 │   │   ├── .claude-plugin/plugin.json
 │   │   ├── agents/                # 2 agents (Corestack, FinOps)

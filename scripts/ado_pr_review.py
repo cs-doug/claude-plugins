@@ -3,9 +3,11 @@
 ado_pr_review.py — Azure DevOps PR Code Review Tool
 
 Subcommands:
-    list-my-prs     List active PRs where current user is a reviewer (JSON output)
-    get-pr-diff     Fetch PR metadata + git diff in one pass (JSON output)
-    add-comments    Post line-level review comments to a PR in bulk (JSON output)
+    list-my-prs      List active PRs where current user is a reviewer (JSON output)
+    get-pr-diff      Fetch PR metadata + git diff in one pass (JSON output)
+    add-comments     Post line-level review comments to a PR in bulk (JSON output)
+    get-pr-comments  Fetch all open/active review thread comments from a PR (JSON output)
+    resolve-thread   Mark a PR review thread as resolved/fixed (JSON output)
 
 Auth (env vars):
     AZURE_DEVOPS_ORG_URL          e.g. https://dev.azure.com/myorg
@@ -19,6 +21,9 @@ Usage:
     python3 scripts/ado_pr_review.py add-comments --pr-url <url> --comments-file comments.json
     python3 scripts/ado_pr_review.py add-comments --pr-id 123 --repo myrepo --project myproject \\
         --comments-file comments.json [--dry-run]
+    python3 scripts/ado_pr_review.py get-pr-comments --pr-url <url>
+    python3 scripts/ado_pr_review.py get-pr-comments --pr-id 123 --repo myrepo --project myproject
+    python3 scripts/ado_pr_review.py resolve-thread --thread-id 101 --pr-id 123 --repo myrepo --project myproject
 """
 
 import argparse
@@ -588,6 +593,154 @@ def cmd_add_comments(args):
 
 
 # ---------------------------------------------------------------------------
+# Subcommand: get-pr-comments
+# ---------------------------------------------------------------------------
+
+def cmd_get_pr_comments(args):
+    org_url, pat, default_project = get_env()
+
+    if args.pr_url:
+        parsed = parse_pr_url(args.pr_url)
+        org_url = parsed["org_url"]
+        project = parsed["project"]
+        repo_name = parsed["repo"]
+        pr_id = parsed["pr_id"]
+        pr_url = args.pr_url
+    else:
+        project = args.project or default_project
+        repo_name = args.repo
+        pr_id = args.pr_id
+        if not project:
+            print(json.dumps({"error": "Project required. Set AZURE_DEVOPS_PROJECT or pass --project.", "code": "PROJECT_REQUIRED"}))
+            sys.exit(1)
+        if not repo_name or not pr_id:
+            print(json.dumps({"error": "--repo and --pr-id required when --pr-url is not given.", "code": "ARGS_MISSING"}))
+            sys.exit(1)
+        pr_url = f"{org_url}/{project}/_git/{repo_name}/pullrequest/{pr_id}"
+
+    conn = get_connection(org_url, pat)
+    git_client = conn.clients.get_git_client()
+
+    try:
+        repo = git_client.get_repository(repo_name, project)
+        repo_id = repo.id
+    except Exception as e:
+        print(json.dumps({"error": f"Failed to get repository '{repo_name}': {e}", "code": "API_ERROR"}))
+        sys.exit(1)
+
+    try:
+        threads = git_client.get_threads(repo_id, pr_id, project=project)
+    except Exception as e:
+        print(json.dumps({"error": f"Failed to get PR threads: {e}", "code": "API_ERROR"}))
+        sys.exit(1)
+
+    open_threads = []
+    for thread in (threads or []):
+        # Filter to active threads only; skip system threads (no comments or system-generated)
+        status_val = str(thread.status).lower() if thread.status is not None else ""
+        is_active = status_val in ("active", "1")
+        if not is_active:
+            continue
+
+        comments_list = []
+        for c in (thread.comments or []):
+            # Skip system/deleted comments
+            if getattr(c, "comment_type", None) in ("system", 1):
+                continue
+            if getattr(c, "is_deleted", False):
+                continue
+            comments_list.append({
+                "comment_id": c.id,
+                "author": c.author.display_name if c.author else "unknown",
+                "content": c.content or "",
+                "published_date": str(c.published_date) if c.published_date else "",
+            })
+
+        if not comments_list:
+            continue
+
+        # Extract file/line context
+        file_path = None
+        line = None
+        side = None
+        if thread.thread_context:
+            file_path = thread.thread_context.file_path
+            if thread.thread_context.right_file_start:
+                line = thread.thread_context.right_file_start.line
+                side = "right"
+            elif thread.thread_context.left_file_start:
+                line = thread.thread_context.left_file_start.line
+                side = "left"
+
+        open_threads.append({
+            "thread_id": thread.id,
+            "status": "active",
+            "file_path": file_path,
+            "line": line,
+            "side": side,
+            "comments": comments_list,
+        })
+
+    print(json.dumps({
+        "pr_id": pr_id,
+        "repo": repo_name,
+        "project": project,
+        "url": pr_url,
+        "open_thread_count": len(open_threads),
+        "threads": open_threads,
+    }, indent=2))
+
+
+# ---------------------------------------------------------------------------
+# Subcommand: resolve-thread
+# ---------------------------------------------------------------------------
+
+def cmd_resolve_thread(args):
+    org_url, pat, default_project = get_env()
+
+    project = args.project or default_project
+    repo_name = args.repo
+    pr_id = args.pr_id
+    thread_id = args.thread_id
+
+    if not project:
+        print(json.dumps({"error": "Project required. Set AZURE_DEVOPS_PROJECT or pass --project.", "code": "PROJECT_REQUIRED"}))
+        sys.exit(1)
+    if not repo_name or not pr_id or not thread_id:
+        print(json.dumps({"error": "--repo, --pr-id, and --thread-id are all required.", "code": "ARGS_MISSING"}))
+        sys.exit(1)
+
+    conn = get_connection(org_url, pat)
+    git_client = conn.clients.get_git_client()
+
+    try:
+        repo = git_client.get_repository(repo_name, project)
+        repo_id = repo.id
+    except Exception as e:
+        print(json.dumps({"error": f"Failed to get repository '{repo_name}': {e}", "code": "API_ERROR"}))
+        sys.exit(1)
+
+    try:
+        patch = GitPullRequestCommentThread(status="fixed")
+        updated = git_client.update_thread(patch, repo_id, pr_id, thread_id, project=project)
+        result_status = str(updated.status).lower() if updated and updated.status else "fixed"
+        print(json.dumps({
+            "thread_id": thread_id,
+            "status": result_status,
+            "success": True,
+        }))
+    except Exception as e:
+        err_msg = str(e)
+        print(json.dumps({
+            "thread_id": thread_id,
+            "success": False,
+            "error": err_msg,
+            "code": "403_FORBIDDEN" if "403" in err_msg else "API_ERROR",
+        }))
+        sys.exit(1)
+
+
+# ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
 
@@ -618,6 +771,20 @@ def main():
     p_comments.add_argument("--comments-file", required=True, help="Path to JSON file with comments")
     p_comments.add_argument("--dry-run", action="store_true", help="Show what would be posted without making API calls")
 
+    # --- get-pr-comments ---
+    p_get_comments = subparsers.add_parser("get-pr-comments", help="Fetch all open/active review threads from a PR")
+    p_get_comments.add_argument("--pr-url", help="Full ADO PR URL (auto-parses org/project/repo/id)")
+    p_get_comments.add_argument("--pr-id", type=int, help="PR number")
+    p_get_comments.add_argument("--repo", help="Repository name")
+    p_get_comments.add_argument("--project", help="ADO project name")
+
+    # --- resolve-thread ---
+    p_resolve = subparsers.add_parser("resolve-thread", help="Mark a PR review thread as resolved")
+    p_resolve.add_argument("--thread-id", type=int, required=True, help="Thread ID to resolve")
+    p_resolve.add_argument("--pr-id", type=int, required=True, help="PR number")
+    p_resolve.add_argument("--repo", required=True, help="Repository name")
+    p_resolve.add_argument("--project", help="ADO project name")
+
     args = parser.parse_args()
 
     if args.subcommand == "list-my-prs":
@@ -626,6 +793,10 @@ def main():
         cmd_get_pr_diff(args)
     elif args.subcommand == "add-comments":
         cmd_add_comments(args)
+    elif args.subcommand == "get-pr-comments":
+        cmd_get_pr_comments(args)
+    elif args.subcommand == "resolve-thread":
+        cmd_resolve_thread(args)
 
 
 if __name__ == "__main__":

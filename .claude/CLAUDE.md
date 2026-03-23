@@ -52,6 +52,7 @@ This is a **26-member AI agent team** designed to support the full software engi
 | Technical Writer | haiku | API docs, HOWTOs, knowledge base, user guides |
 | Test Coverage Agent | sonnet | Coverage audits, gap analysis, automated test generation |
 | PR Reviewer | sonnet | Azure DevOps PR code reviews, diff analysis, line-level comment posting |
+| PR Comment Resolver | sonnet | Fetch open PR threads, fix code per reviewer comments, auto-resolve threads |
 
 ### Platform
 | Agent | Model | Responsibility |
@@ -140,7 +141,7 @@ Unless the project specifies otherwise:
 | Firecrawl | PM, FinOps Expert |
 | Playwright | QA Engineer |
 | Hunter | Marketing/Content |
-| Azure DevOps MCP | Release Manager, Engineering Manager (write); PR Reviewer, all agents (read) |
+| Azure DevOps MCP | Release Manager, Engineering Manager (write); PR Reviewer, PR Comment Resolver, all agents (read) |
 | Azure CLI (`az boards`) | ADO Project Manager (primary); Engineering Manager, Scrum Master (read) |
 | context7 | Technical Architect, Full-Stack Developer, AI/ML Architect (live library docs) |
 | GitHub MCP | Release Manager, Engineering Manager, QA Engineer (PR/issue/Actions management) |

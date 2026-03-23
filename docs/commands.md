@@ -481,6 +481,69 @@ Output: Extra scrutiny on OWASP Top 10, missing auth checks, credential exposure
 
 ---
 
+### `/engineering:pr-fix-comments`
+**Plugin:** engineering | **Argument:** `[<pr-url>] [--pr-id <id> --repo <name> --project <name>] [--review] [--no-review] [--all]`
+
+Fetches every open review thread on an Azure DevOps PR, optionally layers in a fresh AI code review, walks through each comment interactively, applies targeted code edits, and auto-resolves each fixed thread in ADO — closing the review loop in one pass.
+
+**Usage:**
+```bash
+# Walk through each open comment interactively
+/engineering:pr-fix-comments https://dev.azure.com/org/project/_git/repo/pullrequest/456
+
+# Fix by explicit PR coordinates
+/engineering:pr-fix-comments --pr-id 456 --repo myrepo --project myproject
+
+# Fix open comments AND run a full AI code review
+/engineering:pr-fix-comments --review https://dev.azure.com/org/project/_git/repo/pullrequest/456
+
+# Non-interactive: fix ALL open comments, skip the review step (for subagents/CI)
+/engineering:pr-fix-comments --all --no-review --pr-id 456 --repo myrepo --project myproject
+
+# List and select a PR, then fix its comments
+/engineering:pr-fix-comments
+```
+
+**Environment required:**
+```bash
+export AZURE_DEVOPS_ORG_URL="https://dev.azure.com/your-org"
+export AZURE_PERSONAL_ACCESS_TOKEN="your-pat"  # Code (Read) + PR Threads (Read+Write)
+export AZURE_DEVOPS_PROJECT="YourProject"
+```
+
+**Real-world scenarios:**
+
+*Scenario 1 — Address reviewer feedback after a PR review:*
+```
+/engineering:pr-fix-comments https://dev.azure.com/myorg/myproject/_git/api-service/pullrequest/456
+```
+Output: Lists 3 open threads with file:line and author. Walks through each: `"Token logged in plain text (Alice Dev) — Fix? [yes/skip/stop]"`. On `yes`: reads file, applies `Edit`, resolves thread in ADO. Final summary: `Fixed & resolved: 2 | Skipped: 1`.
+
+*Scenario 2 — Combined review + fix in one shot:*
+```
+/engineering:pr-fix-comments --review https://dev.azure.com/myorg/myproject/_git/api-service/pullrequest/456
+```
+Output: Shows 3 existing reviewer threads + 2 new `[NEW]` AI findings. Walk through all 5 comments. AI-generated findings are treated the same as reviewer comments — fix + resolve or skip.
+
+*Scenario 3 — Non-interactive bulk fix (orchestrator / CI use):*
+```
+/engineering:pr-fix-comments --all --no-review --pr-id 456 --repo api-service --project myproject
+```
+Output: Fixes all open comments without prompting. Machine-readable summary: `Fixed & resolved: 3 | Skipped: 0 | Remaining open: 0`.
+
+**Flags:**
+| Flag | Effect |
+|------|--------|
+| `--review` | Always run code review and append `[NEW]` AI findings (no prompt) |
+| `--no-review` | Skip code review step entirely (no prompt — faster for bulk fixes) |
+| `--all` | Fix all open comments without per-comment confirmation |
+
+**Output:** Open thread table, per-comment fix/skip decision, `✓ Fixed and resolved` confirmations, final summary (fixed/skipped/remaining + PR link).
+
+> **Tip:** Run `/engineering:pr-review` first to post AI review comments, then `/engineering:pr-fix-comments` to fix them in the same session — a complete review-to-fix cycle without leaving Claude Code.
+
+---
+
 ## Azure DevOps Plugin Commands
 
 ### `/azuredevops:import-workitems`
