@@ -18,8 +18,8 @@
     {
       "name": "architecture",
       "source": "./plugins/architecture",
-      "description": "Architecture agents: Technical Architect, Security Architect, Data Architect, AI/ML Architect, Architecture Docs Agent",
-      "version": "1.0.0",
+      "description": "Architecture agents: Technical Architect, Security Architect, Data Architect, AI/ML Architect, Architecture Docs Agent, TechSpec Generator",
+      "version": "1.1.0",
       "category": "architecture"
     },
     {
