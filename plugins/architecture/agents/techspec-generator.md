@@ -1,5 +1,5 @@
 ---
-name: techspec-generator
+name: techspec-generator-agent
 description: >
   TechSpec document generator. Use when user provides a PRD (.docx or .md) or Implementation Plan
   and needs a Technical Specification Document (.docx) in CoreStack format. Also triggers on:
@@ -53,7 +53,7 @@ Author all 12 mandatory sections with full detail:
 
 ### Document Generation
 - Invoke the `techspec-generator` skill for `.docx` production with CoreStack styling
-- Reference sample documents in `assets/` to match section patterns for the feature type:
+- Reference sample documents in `plugins/architecture/skills/techspec-generator/assets/` to match section patterns for the feature type:
   - Complex API hierarchy → `sample_k8.docx` pattern
   - Background job with storage → `sample_metrics.docx` pattern
   - AI/concurrency features → `sample_ai_agent.docx` pattern
