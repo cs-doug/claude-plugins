@@ -3,11 +3,14 @@
 ado_pr_review.py — Azure DevOps PR Code Review Tool
 
 Subcommands:
-    list-my-prs      List active PRs where current user is a reviewer (JSON output)
-    get-pr-diff      Fetch PR metadata + git diff in one pass (JSON output)
-    add-comments     Post line-level review comments to a PR in bulk (JSON output)
-    get-pr-comments  Fetch all open/active review thread comments from a PR (JSON output)
-    resolve-thread   Mark a PR review thread as resolved/fixed (JSON output)
+    list-my-prs          List active PRs where current user is a reviewer (JSON output)
+    get-pr-diff          Fetch PR metadata + git diff in one pass (JSON output)
+    add-comments         Post line-level review comments to a PR in bulk (JSON output)
+    get-pr-comments      Fetch all open/active review thread comments from a PR (JSON output)
+    resolve-thread       Mark a PR review thread as resolved/fixed (JSON output)
+    discover-claude-md   Find CLAUDE.md files relevant to changed files in a cloned repo (JSON output)
+    get-git-context      Fetch git history per changed file from an existing clone (JSON output)
+    get-prior-pr-comments  Fetch review threads from recent completed PRs on the same target branch (JSON output)
 
 Auth (env vars):
     AZURE_DEVOPS_ORG_URL          e.g. https://dev.azure.com/myorg
@@ -24,6 +27,10 @@ Usage:
     python3 scripts/ado_pr_review.py get-pr-comments --pr-url <url>
     python3 scripts/ado_pr_review.py get-pr-comments --pr-id 123 --repo myrepo --project myproject
     python3 scripts/ado_pr_review.py resolve-thread --thread-id 101 --pr-id 123 --repo myrepo --project myproject
+    python3 scripts/ado_pr_review.py discover-claude-md --work-dir /tmp/pr_review_123 --file-paths src/foo.py src/bar.py
+    python3 scripts/ado_pr_review.py get-git-context --work-dir /tmp/pr_review_123 --file-paths src/foo.py src/bar.py
+    python3 scripts/ado_pr_review.py get-prior-pr-comments --pr-url <url>
+    python3 scripts/ado_pr_review.py get-prior-pr-comments --pr-id 123 --repo myrepo --project myproject
 """
 
 import argparse
@@ -193,6 +200,27 @@ SEVERITY_BADGES = {
 }
 
 
+def _get_my_vote(pr, my_id):
+    """Return the current user's reviewer vote on a PR (0 if not found)."""
+    if not my_id or not pr.reviewers:
+        return 0
+    for reviewer in pr.reviewers:
+        if reviewer.id == my_id:
+            return reviewer.vote
+    return 0
+
+
+def _normalize_pr_status(raw_status):
+    """Normalize ADO PR status to lowercase string (handles str and enum)."""
+    if not raw_status:
+        return "active"
+    s = str(raw_status).lower()
+    # Strip SDK enum prefix e.g. "pullrequeststatus.active" → "active"
+    if "." in s:
+        s = s.rsplit(".", 1)[-1]
+    return s
+
+
 # ---------------------------------------------------------------------------
 # Subcommand: list-my-prs
 # ---------------------------------------------------------------------------
@@ -315,6 +343,14 @@ def cmd_get_pr_diff(args):
     conn = get_connection(org_url, pat)
     git_client = conn.clients.get_git_client()
 
+    # Get current user identity for vote detection
+    try:
+        profile_client = conn.clients.get_profile_client()
+        profile = profile_client.get_profile("me")
+        my_id = profile.id
+    except Exception:
+        my_id = None
+
     # Fetch PR metadata (single API call)
     errors = []
     try:
@@ -350,6 +386,9 @@ def cmd_get_pr_diff(args):
             "email": getattr(pr.created_by, "unique_name", "") if pr.created_by else "",
         },
         "created_date": str(pr.creation_date) if pr.creation_date else "",
+        "is_draft": getattr(pr, "is_draft", False) or False,
+        "pr_status": _normalize_pr_status(pr.status),
+        "my_vote": _get_my_vote(pr, my_id),
     }
 
     # Create temp directory for blobless git clone
@@ -359,6 +398,7 @@ def cmd_get_pr_diff(args):
     diff_full = ""
     diff_stat = ""
     files = []
+    truncated = False
 
     try:
         # Blobless clone of target branch (fast — no blob objects downloaded)
@@ -434,7 +474,7 @@ def cmd_get_pr_diff(args):
         "diff_full": diff_full,
         "files": files,
         "file_count": len(files),
-        "truncated": truncated if 'truncated' in dir() else False,
+        "truncated": truncated,
         "errors": errors,
     }, indent=2))
 
@@ -741,6 +781,195 @@ def cmd_resolve_thread(args):
 
 
 # ---------------------------------------------------------------------------
+# Subcommand: discover-claude-md
+# ---------------------------------------------------------------------------
+
+def cmd_discover_claude_md(args):
+    """Find CLAUDE.md files relevant to the changed files in a cloned repo."""
+    work_dir = args.work_dir
+    file_paths = args.file_paths or []
+
+    if not work_dir or not os.path.isdir(work_dir):
+        print(json.dumps({"error": f"--work-dir '{work_dir}' does not exist or is not a directory", "code": "INVALID_DIR"}))
+        sys.exit(1)
+
+    # Discover all CLAUDE.md files (case-insensitive), skipping .git
+    all_claude_mds = []
+    for root, dirs, files in os.walk(work_dir):
+        dirs[:] = [d for d in dirs if d != ".git"]
+        for fname in files:
+            if fname.lower() == "claude.md":
+                rel = os.path.relpath(os.path.join(root, fname), work_dir)
+                all_claude_mds.append(rel.replace("\\", "/"))
+
+    if not file_paths:
+        print(json.dumps({"claude_md_files": sorted(all_claude_mds)}))
+        return
+
+    # Include root CLAUDE.md and any CLAUDE.md whose directory is an ancestor of a changed file
+    relevant = set()
+    for claude_md in all_claude_mds:
+        claude_dir = os.path.dirname(claude_md).replace("\\", "/")
+        if claude_dir in ("", "."):
+            relevant.add(claude_md)
+            continue
+        for fp in file_paths:
+            fp_normalized = fp.replace("\\", "/")
+            if fp_normalized.startswith(claude_dir + "/") or fp_normalized == claude_dir:
+                relevant.add(claude_md)
+                break
+
+    print(json.dumps({"claude_md_files": sorted(relevant)}))
+
+
+# ---------------------------------------------------------------------------
+# Subcommand: get-git-context
+# ---------------------------------------------------------------------------
+
+def cmd_get_git_context(args):
+    """Fetch git commit history per changed file from an existing clone directory."""
+    work_dir = args.work_dir
+    file_paths = args.file_paths or []
+
+    if not work_dir or not os.path.isdir(work_dir):
+        print(json.dumps({"error": f"--work-dir '{work_dir}' does not exist or is not a directory", "code": "INVALID_DIR"}))
+        sys.exit(1)
+
+    if not file_paths:
+        print(json.dumps({"history": [], "summary": "No file paths provided"}))
+        return
+
+    BUG_KEYWORDS = {"fix", "bug", "hotfix", "revert", "patch", "broken", "regression", "crash", "error", "fail"}
+
+    history = []
+    for file_path in file_paths:
+        try:
+            log_output = run_git(
+                ["log", "--oneline", "-10", "--", file_path],
+                cwd=work_dir,
+            ).strip()
+            commits = []
+            for line in log_output.split("\n"):
+                if not line.strip():
+                    continue
+                parts = line.strip().split(" ", 1)
+                message = parts[1] if len(parts) > 1 else ""
+                commits.append({"hash": parts[0], "message": message})
+
+            bug_indicators = [
+                c for c in commits
+                if any(kw in c["message"].lower() for kw in BUG_KEYWORDS)
+            ]
+            history.append({
+                "file": file_path,
+                "recent_commits": commits,
+                "bug_indicator_count": len(bug_indicators),
+                "bug_indicators": bug_indicators,
+            })
+        except Exception as e:
+            history.append({"file": file_path, "recent_commits": [], "bug_indicator_count": 0, "error": str(e)})
+
+    total_bugs = sum(h.get("bug_indicator_count", 0) for h in history)
+    print(json.dumps({
+        "history": history,
+        "summary": f"{len(file_paths)} files analyzed, {total_bugs} bug-related commits in history",
+    }, indent=2))
+
+
+# ---------------------------------------------------------------------------
+# Subcommand: get-prior-pr-comments
+# ---------------------------------------------------------------------------
+
+def cmd_get_prior_pr_comments(args):
+    """Fetch review threads from recent completed PRs on the same target branch."""
+    org_url, pat, default_project = get_env()
+
+    if args.pr_url:
+        parsed = parse_pr_url(args.pr_url)
+        org_url = parsed["org_url"]
+        project = parsed["project"]
+        repo_name = parsed["repo"]
+        pr_id = parsed["pr_id"]
+    else:
+        project = args.project or default_project
+        repo_name = args.repo
+        pr_id = args.pr_id
+        if not project:
+            print(json.dumps({"error": "Project required. Set AZURE_DEVOPS_PROJECT or pass --project.", "code": "PROJECT_REQUIRED"}))
+            sys.exit(1)
+        if not repo_name or not pr_id:
+            print(json.dumps({"error": "--repo and --pr-id required when --pr-url is not given.", "code": "ARGS_MISSING"}))
+            sys.exit(1)
+
+    conn = get_connection(org_url, pat)
+    git_client = conn.clients.get_git_client()
+
+    try:
+        repo = git_client.get_repository(repo_name, project)
+        current_pr = git_client.get_pull_request(repo.id, pr_id, project=project)
+        target_branch = strip_refs_heads(current_pr.target_ref_name)
+    except Exception as e:
+        print(json.dumps({"error": f"Failed to fetch PR #{pr_id}: {e}", "code": "API_ERROR"}))
+        sys.exit(1)
+
+    # Fetch recent completed PRs on the same target branch
+    try:
+        criteria = GitPullRequestSearchCriteria(
+            status="completed",
+            target_ref_name=f"refs/heads/{target_branch}",
+        )
+        completed_prs = git_client.get_pull_requests(repo.id, criteria, project=project, top=10) or []
+    except Exception:
+        completed_prs = []
+
+    related_prs = []
+    for completed_pr in completed_prs[:5]:
+        if completed_pr.pull_request_id == pr_id:
+            continue
+        try:
+            threads = git_client.get_threads(repo.id, completed_pr.pull_request_id, project=project) or []
+            thread_data = []
+            for thread in threads:
+                comments_list = []
+                for c in (thread.comments or []):
+                    if getattr(c, "comment_type", None) in ("system", 1):
+                        continue
+                    if getattr(c, "is_deleted", False):
+                        continue
+                    comments_list.append({
+                        "author": c.author.display_name if c.author else "unknown",
+                        "content": (c.content or "")[:500],
+                    })
+                if not comments_list:
+                    continue
+                file_path = None
+                if thread.thread_context:
+                    file_path = thread.thread_context.file_path
+                thread_status = _normalize_pr_status(thread.status) if thread.status else "unknown"
+                thread_data.append({
+                    "thread_id": thread.id,
+                    "status": thread_status,
+                    "file_path": file_path,
+                    "comments": comments_list,
+                })
+            if thread_data:
+                related_prs.append({
+                    "pr_id": completed_pr.pull_request_id,
+                    "title": completed_pr.title or "",
+                    "url": f"{org_url}/{project}/_git/{repo_name}/pullrequest/{completed_pr.pull_request_id}",
+                    "threads": thread_data[:20],
+                })
+        except Exception:
+            pass
+
+    print(json.dumps({
+        "target_branch": target_branch,
+        "related_pr_count": len(related_prs),
+        "related_prs": related_prs,
+    }, indent=2))
+
+
+# ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
 
@@ -785,6 +1014,23 @@ def main():
     p_resolve.add_argument("--repo", required=True, help="Repository name")
     p_resolve.add_argument("--project", help="ADO project name")
 
+    # --- discover-claude-md ---
+    p_claude_md = subparsers.add_parser("discover-claude-md", help="Find CLAUDE.md files relevant to changed files")
+    p_claude_md.add_argument("--work-dir", required=True, help="Directory of the cloned repo")
+    p_claude_md.add_argument("--file-paths", nargs="*", default=[], help="Changed file paths to filter by")
+
+    # --- get-git-context ---
+    p_git_ctx = subparsers.add_parser("get-git-context", help="Fetch git history per changed file")
+    p_git_ctx.add_argument("--work-dir", required=True, help="Directory of the cloned repo")
+    p_git_ctx.add_argument("--file-paths", nargs="*", default=[], help="Changed file paths")
+
+    # --- get-prior-pr-comments ---
+    p_prior = subparsers.add_parser("get-prior-pr-comments", help="Fetch review threads from recent completed PRs")
+    p_prior.add_argument("--pr-url", help="Full ADO PR URL")
+    p_prior.add_argument("--pr-id", type=int, help="PR number")
+    p_prior.add_argument("--repo", help="Repository name")
+    p_prior.add_argument("--project", help="ADO project name")
+
     args = parser.parse_args()
 
     if args.subcommand == "list-my-prs":
@@ -797,6 +1043,12 @@ def main():
         cmd_get_pr_comments(args)
     elif args.subcommand == "resolve-thread":
         cmd_resolve_thread(args)
+    elif args.subcommand == "discover-claude-md":
+        cmd_discover_claude_md(args)
+    elif args.subcommand == "get-git-context":
+        cmd_get_git_context(args)
+    elif args.subcommand == "get-prior-pr-comments":
+        cmd_get_prior_pr_comments(args)
 
 
 if __name__ == "__main__":

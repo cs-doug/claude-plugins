@@ -1,6 +1,6 @@
 # AI Agent Team
 
-A team of **27 specialized AI agents** covering the full software engineering lifecycle — from strategy and architecture to development, testing, deployment, and marketing. Works on both **Claude Code** (primary) and **GitHub Copilot** (secondary) without maintaining duplicate configurations.
+A team of **33 specialized AI agents** covering the full software engineering lifecycle — from strategy and architecture to development, testing, deployment, and marketing. Works on both **Claude Code** (primary) and **GitHub Copilot** (secondary) without maintaining duplicate configurations.
 
 ---
 
@@ -33,7 +33,7 @@ A team of **27 specialized AI agents** covering the full software engineering li
 | GCP Cloud Architect | Sonnet | GKE, BigQuery, Workload Identity, VPC Service Controls |
 | OCI Cloud Architect | Sonnet | Compartments, OKE, Autonomous Database |
 
-### Engineering (8 agents)
+### Engineering (15 agents)
 | Agent | Model | Role |
 |-------|-------|------|
 | Full-Stack Developer | Sonnet | React/TypeScript, Node.js/Python, APIs, Docker |
@@ -45,6 +45,12 @@ A team of **27 specialized AI agents** covering the full software engineering li
 | Test Coverage Agent | Sonnet | Coverage audits, gap analysis, test generation |
 | PR Reviewer | Sonnet | Azure DevOps PR reviews, diff analysis, line-level comments |
 | PR Comment Resolver | Sonnet | Fetch open PR threads, fix code per reviewer feedback, auto-resolve threads |
+| Code Reviewer | Opus | CLAUDE.md compliance, bug detection, git history analysis, confidence-scored findings |
+| Code Simplifier | Opus | Simplify code for clarity and maintainability while preserving functionality |
+| Comment Analyzer | — | Verify comment accuracy, detect comment rot, assess long-term maintainability |
+| PR Test Analyzer | — | Review test coverage quality, identify critical gaps, evaluate behavioral coverage |
+| Silent Failure Hunter | — | Audit error handling, catch blocks, and fallback logic for silent failures |
+| Type Design Analyzer | — | Analyze type encapsulation and invariant expression; rate type design quality |
 
 ### Platform (2 agents)
 | Agent | Model | Role |
@@ -96,6 +102,7 @@ Commands are namespaced by plugin. Use `/plugin:command` syntax in Claude Code.
 | `/engineering:coverage-audit` | engineering | Audit test coverage and generate missing tests |
 | `/engineering:pr-review` | engineering | Review an Azure DevOps PR and post line-level comments |
 | `/engineering:pr-fix-comments` | engineering | Fetch open PR threads, fix code per comments, auto-resolve threads |
+| `/engineering:review-pr` | engineering | Comprehensive PR review using specialized agents (comments, tests, errors, types, code, simplify) |
 
 ---
 
@@ -129,9 +136,9 @@ Commands are namespaced by plugin. Use `/plugin:command` syntax in Claude Code.
 │   │   └── commands/              # cost-estimate, deploy
 │   ├── engineering/               # /engineering:* commands
 │   │   ├── .claude-plugin/plugin.json
-│   │   ├── agents/                # 9 agents (Full-Stack, QA, MongoDB DBA, Prompt, Release, Writer, Test Coverage, PR Reviewer, PR Comment Resolver)
+│   │   ├── agents/                # 15 agents (Full-Stack, QA, MongoDB DBA, Prompt, Release, Writer, Test Coverage, PR Reviewer, PR Comment Resolver, Code Reviewer, Code Simplifier, Comment Analyzer, PR Test Analyzer, Silent Failure Hunter, Type Design Analyzer)
 │   │   ├── skills/                # mongodb, prompt-engineering, test-coverage
-│   │   └── commands/              # code-review, bug-fix, release-notes, document, coverage-audit, pr-review, pr-fix-comments
+│   │   └── commands/              # code-review, bug-fix, release-notes, document, coverage-audit, pr-review, pr-fix-comments, review-pr
 │   ├── platform/
 │   │   ├── .claude-plugin/plugin.json
 │   │   ├── agents/                # 2 agents (Corestack, FinOps)
@@ -152,7 +159,7 @@ Commands are namespaced by plugin. Use `/plugin:command` syntax in Claude Code.
 ├── scripts/
 │   ├── setup-symlinks.sh          # One-time setup after clone
 │   ├── sync-commands.sh           # Sync plugin commands → Copilot prompts
-│   ├── ado_pr_review.py           # PR review: list PRs, fetch git diff, post line-level comments
+│   ├── ado_pr_review.py           # PR review: list PRs, fetch git diff, post line-level comments, discover CLAUDE.md, git history, prior PR comments
 │   ├── ado_create_feature.py      # Create ADO Features
 │   ├── ado_create_userstory.py    # Create ADO User Stories
 │   ├── ado_create_task.py         # Create ADO Tasks
@@ -244,3 +251,4 @@ The `scripts/setup-symlinks.sh` script wires everything up after clone. The `scr
 
 ## Inspired By
 - [wshobson/agents](https://github.com/wshobson/agents) — 72 plugin reference library (included as `references/wshobson_agents/`)
+- [Anthropic Claude Plugins](https://github.com/anthropics/claude-code) — Official plugin examples (included as `references/claude-plugins-official/`); `code-review` plugin's confidence-scoring and multi-agent PR workflow patterns are incorporated into the engineering plugin

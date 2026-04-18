@@ -1,5 +1,5 @@
 {
   "name": "engineering",
-  "version": "1.2.0",
-  "description": "Engineering agents: Full-Stack Developer, QA Engineer, MongoDB DBA, Prompt Engineer, Release Manager, Technical Writer, Test Coverage Agent, PR Reviewer, PR Comment Resolver"
+  "version": "1.4.0",
+  "description": "Engineering agents with ADO integration: PR review with pre-flight eligibility, CLAUDE.md discovery, git history analysis, prior PR comment context, confidence-filtered findings (≥80), and human-in-the-loop comment posting. Agents: Full-Stack Developer, QA Engineer, MongoDB DBA, Prompt Engineer, Release Manager, Technical Writer, Test Coverage Agent, PR Reviewer, PR Comment Resolver, Code Reviewer, Code Simplifier, Comment Analyzer, PR Test Analyzer, Silent Failure Hunter, Type Design Analyzer"
 }

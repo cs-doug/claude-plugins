@@ -52,25 +52,72 @@ Ask the user: "Which PR would you like to review? (enter number)" — wait for t
 
 **If `--pr-id`, `--repo`, `--project` are all provided** → use those directly.
 
-## Step 2: Fetch PR Diff
+## Step 2: Fetch PR Diff + Pre-flight Eligibility
 
-Run the diff command (use `--pr-url` when available for cleanest invocation):
+Set the work directory: `WORK_DIR=/tmp/pr_review_${PR_ID}`
+
+Run the diff command (use `--pr-url` when available):
 
 ```bash
 # Preferred — when PR URL is known:
-python3 scripts/ado_pr_review.py get-pr-diff --pr-url "$PR_URL"
+python3 scripts/ado_pr_review.py get-pr-diff \
+  --pr-url "$PR_URL" --work-dir "$WORK_DIR"
 
 # Fallback — with explicit coordinates:
 python3 scripts/ado_pr_review.py get-pr-diff \
   --pr-id "$PR_ID" \
   --repo "$REPO" \
-  --project "$PROJECT"
+  --project "$PROJECT" \
+  --work-dir "$WORK_DIR"
 ```
 
 Parse the JSON output.
-- If `errors` is non-empty and `diff_full` is empty: report the error and stop.
+- If `errors` is non-empty and `diff_full` is empty: clean up `$WORK_DIR` and stop.
 - If `errors` is non-empty but `diff_full` is present: note the errors (e.g. truncation) and continue.
 - If `truncated` is true: add a note in the review summary that the diff was truncated at 200KB and some files may not be reviewed.
+
+**Pre-flight eligibility check** — stop early (print reason and clean up `$WORK_DIR`) if any of:
+- `pr.is_draft == true` → "PR #N is a draft — skipping review."
+- `pr.pr_status` is `"abandoned"` or `"completed"` → "PR #N is closed — skipping review."
+- `pr.my_vote` is `10` (approved) or `5` (approved with suggestions) → ask: "You already approved PR #N. Re-review anyway? [yes/no]" — stop if no.
+- `pr.title` matches (case-insensitive): `[WIP]`, `[DO NOT MERGE]`, `WIP:`, `chore: bump`, `dependabot`, `automated` → "PR appears automated or WIP — skipping review."
+
+## Step 2.5: CLAUDE.md Discovery
+
+Find guidelines files relevant to the changed files:
+
+```bash
+python3 scripts/ado_pr_review.py discover-claude-md \
+  --work-dir "$WORK_DIR" \
+  --file-paths $(echo "$CHANGED_FILES" | tr '\n' ' ')
+```
+
+Where `$CHANGED_FILES` is the list of `path` values from the `files` array returned in Step 2.
+
+Store the returned `claude_md_files` list. If non-empty, display: "Found N CLAUDE.md file(s): [paths]". Pass this list to the analysis step so each review dimension can reference project rules when scoring confidence.
+
+## Step 2.6: Git History Context
+
+Fetch commit history for changed files (uses the clone from Step 2):
+
+```bash
+python3 scripts/ado_pr_review.py get-git-context \
+  --work-dir "$WORK_DIR" \
+  --file-paths $(echo "$CHANGED_FILES" | tr '\n' ' ')
+```
+
+Store the returned `history` array. Display the summary line (e.g. "4 files analyzed, 2 bug-related commits in history"). Pass to the analysis step to flag files with a history of bug-fix commits.
+
+## Step 2.7: Prior PR Comments
+
+Fetch review threads from recent completed PRs on the same target branch:
+
+```bash
+python3 scripts/ado_pr_review.py get-prior-pr-comments \
+  --pr-id "$PR_ID" --repo "$REPO" --project "$PROJECT"
+```
+
+Store the returned `related_prs` array. Display: "Found N related closed PRs with review history". Pass to the analysis step to detect repeated patterns that reviewers have flagged before.
 
 ## Step 3: Summarize PR Context
 
@@ -99,7 +146,9 @@ Automatically skip (exclude from review, note in summary):
 
 Analyze `diff_full` from the JSON. Focus on lines starting with `+` (newly added code) in the unified diff; use context lines (`space` prefix) for correctness and flow analysis.
 
-For each non-skipped changed file, apply all five dimensions. If `--focus <dim>` was given, apply extra scrutiny to that dimension but still check security unconditionally.
+For each non-skipped changed file, apply all five core dimensions plus the two context-enriched dimensions. If `--focus <dim>` was given, apply extra scrutiny to that dimension but still check security unconditionally.
+
+**Before analyzing each file**, load any applicable CLAUDE.md files from Step 2.5. If the file's directory (or a parent) has a CLAUDE.md, read it first — explicit rules in CLAUDE.md are ground truth for that dimension.
 
 ### Security (always check — never skip)
 - Hardcoded credentials, tokens, passwords, or API keys in new lines
@@ -133,9 +182,43 @@ For each non-skipped changed file, apply all five dimensions. If `--focus <dim>`
 - New functions or methods with zero test coverage visible in the diff
 - New error/exception paths with no test asserting the error case
 
+### Git History Analysis (uses Step 2.6 data)
+For each changed file, check the `history` data:
+- Files with 3+ bug-fix commits in recent history are fragile — apply extra scrutiny and note the pattern.
+- If the changed lines were recently added by a different author than the PR author, verify the change is intentional and correct (potential context mismatch).
+
+### CLAUDE.md Compliance (uses Step 2.5 data)
+For each issue found, check whether the relevant CLAUDE.md explicitly rules on it:
+- If a CLAUDE.md rule directly applies → note which file/rule it violates.
+- If prior PR threads (Step 2.7) flagged the same pattern on this file → note the recurrence.
+
+## Step 4.5: Confidence Scoring and Filtering
+
+For every issue collected across all dimensions, assign a confidence score 0–100, then **drop any issue scoring below 80**.
+
+**Scoring rubric:**
+
+| Score | Meaning |
+|-------|---------|
+| 0–24 | False positive — pre-existing, or doesn't survive scrutiny |
+| 25–49 | Possible but unverifiable — stylistic concern not in CLAUDE.md |
+| 50–74 | Real but minor — low frequency or limited impact |
+| 75–89 | Verified — likely to occur in practice, important |
+| 90–100 | Definitive — directly confirmed, high-frequency, critical |
+
+**Adjustments:**
+- `+15` if the issue explicitly violates a CLAUDE.md rule from Step 2.5
+- `+10` if a prior PR comment (Step 2.7) flagged the same pattern on this file
+- `-20` if the issue is on a line **not** modified in this PR (pre-existing)
+- `-10` if purely stylistic with no CLAUDE.md backing
+
+**If zero issues survive the filter**, output:
+> "No issues found above the 80-confidence threshold. Reviewed: security, correctness, performance, code quality, test coverage, git history, and CLAUDE.md compliance."
+Then skip to Step 8.
+
 ## Step 5: Generate Structured Review
 
-Output the review in this exact format:
+Output the review using only issues that survived the confidence filter (Step 4.5), in this exact format:
 
 ```
 ## Code Review: PR #456 — Add OAuth2 flow
@@ -261,7 +344,7 @@ python3 scripts/ado_pr_review.py add-comments \
 
 Parse the output. Note any failures.
 
-## Step 8: Final Summary
+## Step 8: Final Summary + Cleanup
 
 ```
 ## Review Complete — PR #456
@@ -269,11 +352,19 @@ Parse the output. Note any failures.
   Comments posted:  4 of 5
   Failed:           1 (src/auth/oauth.py:42 — line not in diff range)
   Overall:          REQUEST CHANGES
+  CLAUDE.md rules checked: 2 file(s)
+  Git history: 4 files analyzed, 1 bug-related commit found
+  Prior PR threads reviewed: 3 related PRs
 
   PR link: https://dev.azure.com/myorg/myproject/_git/myrepo/pullrequest/456
 ```
 
 If any comments failed, list the file:line and suggest the user manually add them in the ADO UI.
+
+Clean up the clone directory:
+```bash
+rm -rf "$WORK_DIR"
+```
 
 ## Error Handling Reference
 
