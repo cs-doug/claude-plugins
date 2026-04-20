@@ -1,11 +1,11 @@
 ---
-description: "Review an Azure DevOps pull request: fetch diff via git, analyze code across 5 dimensions, post line-level comments"
-argument-hint: "[<pr-url>] [--pr-id <id> --repo <name> --project <name>] [--focus security|performance|quality]"
+description: "Review an Azure DevOps PR with multi-agent analysis, then post line-level comments"
+argument-hint: "[<pr-url>] [--pr-id <id> --repo <name> --project <name>] [--focus security|performance|quality] [--aspects comments|tests|errors|types|code|simplify|all]"
 ---
 
 # PR Review
 
-Perform a complete AI-powered code review on an Azure DevOps pull request, then post precise line-level comments with user confirmation.
+Perform a complete AI-powered code review on an Azure DevOps pull request using multiple specialized agents, then post precise line-level comments with user confirmation.
 
 ## Prerequisites
 
@@ -26,7 +26,8 @@ PAT scopes required: **Code (Read)**, **Pull Request Threads (Read & Write)**.
 | `--pr-id <n>` | PR number (use with `--repo` and `--project`) |
 | `--repo <name>` | Repository name |
 | `--project <name>` | ADO project name (overrides env var) |
-| `--focus <dim>` | Emphasize a dimension: `security`, `performance`, or `quality` |
+| `--focus <dim>` | Apply extra scrutiny to a dimension: `security`, `performance`, or `quality` |
+| `--aspects <list>` | Comma-separated agent aspects to run: `comments`, `tests`, `errors`, `types`, `code`, `simplify`, `all` (default: `all`) |
 
 ## Step 1: Resolve the PR
 
@@ -94,7 +95,7 @@ python3 scripts/ado_pr_review.py discover-claude-md \
 
 Where `$CHANGED_FILES` is the list of `path` values from the `files` array returned in Step 2.
 
-Store the returned `claude_md_files` list. If non-empty, display: "Found N CLAUDE.md file(s): [paths]". Pass this list to the analysis step so each review dimension can reference project rules when scoring confidence.
+Store the returned `claude_md_files` list. If non-empty, display: "Found N CLAUDE.md file(s): [paths]". Pass this list to each agent so they can reference project rules when scoring confidence.
 
 ## Step 2.6: Git History Context
 
@@ -106,7 +107,7 @@ python3 scripts/ado_pr_review.py get-git-context \
   --file-paths $(echo "$CHANGED_FILES" | tr '\n' ' ')
 ```
 
-Store the returned `history` array. Display the summary line (e.g. "4 files analyzed, 2 bug-related commits in history"). Pass to the analysis step to flag files with a history of bug-fix commits.
+Store the returned `history` array. Display the summary line (e.g. "4 files analyzed, 2 bug-related commits in history"). Pass to agents to flag files with a history of bug-fix commits.
 
 ## Step 2.7: Prior PR Comments
 
@@ -117,7 +118,7 @@ python3 scripts/ado_pr_review.py get-prior-pr-comments \
   --pr-id "$PR_ID" --repo "$REPO" --project "$PROJECT"
 ```
 
-Store the returned `related_prs` array. Display: "Found N related closed PRs with review history". Pass to the analysis step to detect repeated patterns that reviewers have flagged before.
+Store the returned `related_prs` array. Display: "Found N related closed PRs with review history". Pass to agents to detect repeated patterns that reviewers have flagged before.
 
 ## Step 3: Summarize PR Context
 
@@ -142,59 +143,70 @@ Automatically skip (exclude from review, note in summary):
 - Binary files (no diff content)
 - Generated/lock files: `package-lock.json`, `yarn.lock`, `*.min.js`, `*.pb.go`, `*.generated.*`, `go.sum`
 
-## Step 4: Code Review Analysis
+## Step 4: Determine Applicable Agents
 
-Analyze `diff_full` from the JSON. Focus on lines starting with `+` (newly added code) in the unified diff; use context lines (`space` prefix) for correctness and flow analysis.
+Parse `--aspects` (default: `all`). If `--focus <dim>` is provided, add it as an emphasis hint passed to every agent.
 
-For each non-skipped changed file, apply all five core dimensions plus the two context-enriched dimensions. If `--focus <dim>` was given, apply extra scrutiny to that dimension but still check security unconditionally.
+Select agents based on what changed in the PR:
 
-**Before analyzing each file**, load any applicable CLAUDE.md files from Step 2.5. If the file's directory (or a parent) has a CLAUDE.md, read it first — explicit rules in CLAUDE.md are ground truth for that dimension.
+| Condition | Agent |
+|-----------|-------|
+| Always | **code-reviewer** — general quality, CLAUDE.md compliance, security |
+| Test files changed (`test_*.py`, `*.test.ts`, `*.spec.*`) | **pr-test-analyzer** |
+| Comments or docs added/modified | **comment-analyzer** |
+| Error handling blocks changed (`try/catch`, `except`, `.catch(`) | **silent-failure-hunter** |
+| New types, interfaces, or data models added | **type-design-analyzer** |
+| `--aspects simplify` or `all` (as a final pass) | **code-simplifier** |
 
-### Security (always check — never skip)
-- Hardcoded credentials, tokens, passwords, or API keys in new lines
-- Logging of sensitive data: tokens, PII, passwords, session IDs (look for `log`, `print`, `logger`, `console.log`)
-- Missing input validation on new endpoint parameters or request fields
-- Missing auth/authz checks on new route handlers (`@router`, `@app.route`, `router.get`, etc.)
-- SQL/NoSQL injection via string concatenation or f-string interpolation in queries
-- Use of `eval()`, `exec()`, `pickle.loads()`, or similar on untrusted input
+Display: "Running N agents: [list]"
 
-### Correctness
-- Null/None/undefined dereference on values that could be absent (missing `.get()`, no null check)
-- Off-by-one in loop bounds, slice indices, or pagination calculations
-- Missing `await` on async calls in Python (async def), JavaScript/TypeScript (Promise)
-- Error paths that catch exceptions and return nothing or log only (swallowed errors)
-- API contract violations: wrong types, missing required fields, wrong HTTP status codes
+## Step 5: Launch Review Agents
 
-### Performance
-- N+1 query: a database/API call inside a `for`/`while` loop
-- Synchronous blocking I/O in an async handler (`open()`, `requests.get()` without async)
-- Endpoints returning all records from a collection without limit/offset pagination
-- Unbounded in-memory data accumulation in loops
+Pass the following context to every agent invocation:
+- **diff_full** — the unified diff from Step 2 (agents analyze `+` lines; use context lines for flow analysis)
+- **CLAUDE.md paths** from Step 2.5 (agents read applicable files before analyzing each changed file)
+- **git history** from Step 2.6 (flags fragile files with bug-fix commit history)
+- **prior PR threads** from Step 2.7 (detects repeated reviewer patterns)
+- **--focus hint** if provided (agent applies extra scrutiny to that dimension)
 
-### Code Quality
-- Duplicated logic that appears in 2+ places and should be a shared function
-- Functions exceeding ~30 lines with multiple distinct concerns
-- Missing docstrings on new public functions, classes, or REST endpoints
-- Non-obvious logic block with no explanatory comment
+Run agents **sequentially** by default (each report complete before the next). If the user passed `--aspects all parallel`, launch all agents simultaneously.
 
-### Test Coverage
+### Agent Responsibilities
+
+**code-reviewer** — security (always, never skip), correctness, performance, CLAUDE.md compliance:
+- Hardcoded credentials, logging of sensitive data, missing auth/authz checks, injection via string interpolation
+- Null/None dereference, missing `await`, swallowed errors, API contract violations
+- N+1 queries, synchronous blocking I/O in async handlers, missing pagination
+- CLAUDE.md rule violations; recurrence of prior PR thread patterns
+
+**pr-test-analyzer** — test coverage:
 - New source files with no corresponding test file
 - New functions or methods with zero test coverage visible in the diff
 - New error/exception paths with no test asserting the error case
 
-### Git History Analysis (uses Step 2.6 data)
-For each changed file, check the `history` data:
-- Files with 3+ bug-fix commits in recent history are fragile — apply extra scrutiny and note the pattern.
-- If the changed lines were recently added by a different author than the PR author, verify the change is intentional and correct (potential context mismatch).
+**comment-analyzer** — comment accuracy and maintainability:
+- Comments that contradict what the code actually does (comment rot)
+- Missing docstrings on new public functions, classes, or REST endpoints
+- Non-obvious logic blocks with no explanatory comment
 
-### CLAUDE.md Compliance (uses Step 2.5 data)
-For each issue found, check whether the relevant CLAUDE.md explicitly rules on it:
-- If a CLAUDE.md rule directly applies → note which file/rule it violates.
-- If prior PR threads (Step 2.7) flagged the same pattern on this file → note the recurrence.
+**silent-failure-hunter** — error handling:
+- `except`/`catch` blocks that swallow exceptions without logging or re-raising
+- Error paths that return empty/null instead of propagating failure
+- Missing error logging in critical paths
 
-## Step 4.5: Confidence Scoring and Filtering
+**type-design-analyzer** — type design (only when new types/interfaces added):
+- Types that leak internal implementation details
+- Missing invariant enforcement at construction time
+- Overly permissive types that allow invalid states
 
-For every issue collected across all dimensions, assign a confidence score 0–100, then **drop any issue scoring below 80**.
+**code-simplifier** — polish pass (runs last):
+- Functions exceeding ~30 lines with multiple distinct concerns
+- Duplicated logic that should be extracted into a shared helper
+- Complex conditionals that can be simplified
+
+## Step 6: Aggregate Results with Confidence Filter
+
+After all agents complete, collect every issue and assign a confidence score 0–100. **Drop any issue scoring below 80.**
 
 **Scoring rubric:**
 
@@ -209,31 +221,33 @@ For every issue collected across all dimensions, assign a confidence score 0–1
 **Adjustments:**
 - `+15` if the issue explicitly violates a CLAUDE.md rule from Step 2.5
 - `+10` if a prior PR comment (Step 2.7) flagged the same pattern on this file
+- `+10` if the file has 3+ bug-fix commits in git history (Step 2.6)
 - `-20` if the issue is on a line **not** modified in this PR (pre-existing)
 - `-10` if purely stylistic with no CLAUDE.md backing
 
 **If zero issues survive the filter**, output:
-> "No issues found above the 80-confidence threshold. Reviewed: security, correctness, performance, code quality, test coverage, git history, and CLAUDE.md compliance."
-Then skip to Step 8.
+> "No issues found above the 80-confidence threshold. Reviewed by N agents: [list]."
+Then skip to Step 9.
 
-## Step 5: Generate Structured Review
+## Step 7: Generate Structured Review
 
-Output the review using only issues that survived the confidence filter (Step 4.5), in this exact format:
+Output the review using only issues that survived the confidence filter, in this exact format:
 
 ```
 ## Code Review: PR #456 — Add OAuth2 flow
 
 **Author:** Alice Dev  |  **Branch:** feature/oauth2 → main  |  **4 files changed**
+**Agents:** code-reviewer, pr-test-analyzer, silent-failure-hunter
 
 ---
 
 ### CRITICAL — Must Fix Before Merge
 
-- **[src/auth/oauth.py:42]** `Security` — Token logged in plain text.
+- **[src/auth/oauth.py:42]** `Security` [code-reviewer] — Token logged in plain text.
   `logger.info(f'access_token={token}')` at line 42 will expose tokens in CI logs and monitoring systems.
   **Fix:** Remove this log line entirely, or replace with `logger.info("OAuth token acquired")`.
 
-- **[src/auth/oauth.py:88]** `Correctness` — `user` may be `None` but accessed without null check.
+- **[src/auth/oauth.py:88]** `Correctness` [code-reviewer] — `user` may be `None` but accessed without null check.
   `get_user_by_id()` can return `None` (line 85), but line 88 accesses `user.email` unconditionally.
   **Fix:** Add `if user is None: raise HTTPException(status_code=404, detail="User not found")` after line 85.
 
@@ -241,22 +255,25 @@ Output the review using only issues that survived the confidence filter (Step 4.
 
 ### WARNING — Strongly Recommended
 
-- **[src/auth/token_store.py:34]** `Performance` — N+1 query pattern.
+- **[src/auth/token_store.py:34]** `Performance` [code-reviewer] — N+1 query pattern.
   `get_permission(user_id)` is called inside the `for user_id in user_ids` loop at line 34.
   **Fix:** Replace with `get_permissions_bulk(user_ids)` and look up in a dict, reducing N queries to 1.
+
+- **[src/auth/token_store.py:0]** `Tests` [pr-test-analyzer] — No test file found for `token_store.py`.
+  **Fix:** Add `tests/test_token_store.py` covering storage, retrieval, and expiry logic.
 
 ---
 
 ### SUGGESTION — Recommended Improvements
 
-- **[src/auth/oauth.py:15]** `Quality` — `handle_callback()` is 72 lines with 3 distinct concerns.
+- **[src/auth/oauth.py:15]** `Quality` [code-simplifier] — `handle_callback()` is 72 lines with 3 distinct concerns.
   **Fix:** Extract token exchange (lines 20–35) and session creation (lines 55–68) into separate private functions.
 
 ---
 
 ### NIT — Optional
 
-- **[tests/test_auth.py:8]** `Quality` — Test name `test_flow` is too vague to communicate intent.
+- **[tests/test_auth.py:8]** `Quality` [comment-analyzer] — Test name `test_flow` is too vague to communicate intent.
   **Fix:** Rename to `test_oauth_callback_sets_session_cookie_on_valid_code`.
 
 ---
@@ -273,7 +290,7 @@ Test coverage for `src/auth/token_store.py` appears absent — add tests for the
 
 If no findings: conclude with `### Overall Recommendation: APPROVE — no issues found.`
 
-## Step 6: Human-in-the-Loop
+## Step 8: Human-in-the-Loop
 
 Ask the user explicitly (do not proceed without a response):
 
@@ -293,7 +310,7 @@ Wait for user response. Map responses to a filter:
 - `3` → include `critical` only
 - `4` or `no` or `skip` → stop here, do not post anything
 
-## Step 7: Post Comments
+## Step 9: Post Comments
 
 Build the filtered comments list. Write it to a temp file using the Write tool:
 
@@ -344,11 +361,12 @@ python3 scripts/ado_pr_review.py add-comments \
 
 Parse the output. Note any failures.
 
-## Step 8: Final Summary + Cleanup
+## Step 10: Final Summary + Cleanup
 
 ```
 ## Review Complete — PR #456
 
+  Agents run:       code-reviewer, pr-test-analyzer, silent-failure-hunter
   Comments posted:  4 of 5
   Failed:           1 (src/auth/oauth.py:42 — line not in diff range)
   Overall:          REQUEST CHANGES
@@ -380,7 +398,7 @@ rm -rf "$WORK_DIR"
 ## Usage Examples
 
 ```bash
-# Full review from PR URL
+# Full multi-agent review from PR URL
 /engineering:pr-review https://dev.azure.com/myorg/myproject/_git/myrepo/pullrequest/456
 
 # Review by explicit coordinates
@@ -389,6 +407,9 @@ rm -rf "$WORK_DIR"
 # Security-focused review
 /engineering:pr-review --focus security https://dev.azure.com/myorg/myproject/_git/myrepo/pullrequest/789
 
-# List and select a PR
+# Run only test and error-handling agents
+/engineering:pr-review --aspects tests,errors https://dev.azure.com/myorg/myproject/_git/myrepo/pullrequest/456
+
+# List and select a PR, then run full review
 /engineering:pr-review
 ```

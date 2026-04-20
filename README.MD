@@ -102,7 +102,7 @@ Commands are namespaced by plugin. Use `/plugin:command` syntax in Claude Code.
 | `/engineering:coverage-audit` | engineering | Audit test coverage and generate missing tests |
 | `/engineering:pr-review` | engineering | Review an Azure DevOps PR and post line-level comments |
 | `/engineering:pr-fix-comments` | engineering | Fetch open PR threads, fix code per comments, auto-resolve threads |
-| `/engineering:review-pr` | engineering | Comprehensive PR review using specialized agents (comments, tests, errors, types, code, simplify) |
+| `/engineering:code-review` | engineering | Comprehensive local code review using specialized agents (comments, tests, errors, types, code, simplify) |
 
 ---
 
@@ -138,7 +138,7 @@ Commands are namespaced by plugin. Use `/plugin:command` syntax in Claude Code.
 │   │   ├── .claude-plugin/plugin.json
 │   │   ├── agents/                # 15 agents (Full-Stack, QA, MongoDB DBA, Prompt, Release, Writer, Test Coverage, PR Reviewer, PR Comment Resolver, Code Reviewer, Code Simplifier, Comment Analyzer, PR Test Analyzer, Silent Failure Hunter, Type Design Analyzer)
 │   │   ├── skills/                # mongodb, prompt-engineering, test-coverage
-│   │   └── commands/              # code-review, bug-fix, release-notes, document, coverage-audit, pr-review, pr-fix-comments, review-pr
+│   │   └── commands/              # code-review, bug-fix, release-notes, document, coverage-audit, pr-review, pr-fix-comments
 │   ├── platform/
 │   │   ├── .claude-plugin/plugin.json
 │   │   ├── agents/                # 2 agents (Corestack, FinOps)

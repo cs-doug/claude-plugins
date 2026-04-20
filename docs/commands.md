@@ -263,38 +263,41 @@ Database schema change + app deploy must be coordinated.
 ## Engineering Plugin Commands
 
 ### `/engineering:code-review`
-**Plugin:** engineering | **Argument:** `[--pr <number>] [--files <glob>] [--focus security|performance|style]`
+**Plugin:** engineering | **Argument:** `[review-aspects]`
 
-Multi-layer code review: correctness, security (OWASP lens), performance, test coverage, and style. Produces structured findings with severity levels.
+Comprehensive local code review using multiple specialized agents, each focusing on a different aspect of code quality. Analyzes `git diff` with a confidence filter (80+) to suppress noise. Optionally run agents in parallel for speed.
+
+**Review aspects:** `comments`, `tests`, `errors`, `types`, `code`, `simplify`, `all` (default)
 
 **Usage:**
 ```bash
-/engineering:code-review --pr 142
-/engineering:code-review --files "src/auth/**"
-/engineering:code-review --files "src/payments/**" --focus security
-/engineering:code-review  # reviews staged git changes
+/engineering:code-review               # full review, all aspects
+/engineering:code-review tests errors  # test coverage + error handling only
+/engineering:code-review simplify      # simplify code after passing review
+/engineering:code-review all parallel  # launch all agents simultaneously
 ```
 
 **Real-world scenarios:**
 
-*Scenario 1 — PR review before merge:*
-```
-/engineering:code-review --pr 156
-```
-Output: Scope summary (8 files changed, auth refactor + new endpoint), Critical findings (JWT not validated on one path), Suggestions (N+1 query in user fetch, missing index), Nits (inconsistent error handling style), Security findings (token logged in debug statement), Coverage gaps (new endpoint has 0 tests).
-
-*Scenario 2 — Security-focused review of payments code:*
-```
-/engineering:code-review --files "src/payments/**" --focus security
-```
-Output: Deep OWASP analysis — injection risks, input validation gaps, PCI-DSS relevant findings, auth bypass vectors.
-
-*Scenario 3 — Pre-commit review of staged changes:*
+*Scenario 1 — Full pre-commit review:*
 ```
 /engineering:code-review
 ```
+Output: Runs code-reviewer, pr-test-analyzer, comment-analyzer, silent-failure-hunter agents. Confidence-filtered findings grouped as Critical / Important / Suggestions / Strengths.
 
-**Finding severities:** Critical (block merge), Suggestion (should fix), Nit (optional improvement).
+*Scenario 2 — Targeted review of test and error-handling changes:*
+```
+/engineering:code-review tests errors
+```
+Output: pr-test-analyzer flags missing edge-case tests; silent-failure-hunter finds a swallowed exception in a catch block.
+
+*Scenario 3 — Polish pass before creating a PR:*
+```
+/engineering:code-review simplify
+```
+Output: code-simplifier agent identifies a 60-line function that splits cleanly into three focused helpers.
+
+**Finding severities:** Critical (must fix before merge), Important (should fix), Suggestions (nice to have).
 
 ---
 
@@ -438,15 +441,16 @@ Output: Checkout module at 67%, generates 8 Jest tests covering: validation edge
 ---
 
 ### `/engineering:pr-review`
-**Plugin:** engineering | **Argument:** `[<pr-url>] [--pr-id <id> --repo <name> --project <name>] [--focus security|performance|quality]`
+**Plugin:** engineering | **Argument:** `[<pr-url>] [--pr-id <id> --repo <name> --project <name>] [--focus security|performance|quality] [--aspects comments|tests|errors|types|code|simplify|all]`
 
-Reviews an Azure DevOps pull request end-to-end: fetches the git diff, analyzes changes across five dimensions (security, correctness, performance, quality, test coverage), presents findings grouped by severity, then posts line-level comments directly to the ADO PR with human confirmation.
+Reviews an Azure DevOps pull request using multiple specialized agents (same pipeline as `/engineering:code-review`), then posts line-level comments directly to the ADO PR with human confirmation. Agents receive the ADO diff, CLAUDE.md rules, git history, and prior PR thread context.
 
 **Usage:**
 ```bash
 /engineering:pr-review https://dev.azure.com/org/project/_git/repo/pullrequest/456
 /engineering:pr-review --pr-id 456 --repo myrepo --project myproject
 /engineering:pr-review --focus security <pr-url>
+/engineering:pr-review --aspects tests,errors <pr-url>   # run only test + error agents
 /engineering:pr-review   # lists your assigned PRs to choose from
 ```
 
@@ -459,25 +463,31 @@ export AZURE_DEVOPS_PROJECT="YourProject"
 
 **Real-world scenarios:**
 
-*Scenario 1 — Review a specific PR before merge:*
+*Scenario 1 — Full multi-agent review of a specific PR:*
 ```
 /engineering:pr-review https://dev.azure.com/myorg/myproject/_git/api-service/pullrequest/456
 ```
-Output: PR context (author, branches, 5 files changed), findings grouped by severity (2 critical security issues, 1 warning N+1 query, 2 suggestions), human-in-the-loop prompt asking which severity levels to post, line-level comments added directly to the PR thread.
+Output: PR context (author, branches, 5 files changed), agents selected based on what changed (code-reviewer + pr-test-analyzer + silent-failure-hunter), confidence-filtered findings by severity, human-in-the-loop prompt, line-level comments posted to the ADO PR thread.
 
 *Scenario 2 — List and pick from your assigned PRs:*
 ```
 /engineering:pr-review
 ```
-Output: Numbered table of active PRs where you are a reviewer. Select one, then proceeds with full review workflow.
+Output: Numbered table of active PRs where you are a reviewer. Select one, then proceeds with full multi-agent review workflow.
 
 *Scenario 3 — Security-focused review:*
 ```
 /engineering:pr-review --focus security https://dev.azure.com/myorg/myproject/_git/auth-service/pullrequest/789
 ```
-Output: Extra scrutiny on OWASP Top 10, missing auth checks, credential exposure, injection risks — in addition to standard review dimensions.
+Output: All agents apply extra scrutiny to security — OWASP Top 10, missing auth checks, credential exposure, injection risks — in addition to their specialty dimensions.
 
-**Output:** Structured findings report (CRITICAL / WARNING / SUGGESTION / NIT), comment posting plan, line-level ADO PR comments, final summary (N posted, overall recommendation: Approve / Request Changes / Approve with Suggestions).
+*Scenario 4 — Targeted agent subset:*
+```
+/engineering:pr-review --aspects tests,errors <pr-url>
+```
+Output: Only pr-test-analyzer and silent-failure-hunter run — faster for focused feedback loops.
+
+**Output:** Structured findings report (CRITICAL / WARNING / SUGGESTION / NIT) with agent attribution per finding, comment posting plan, line-level ADO PR comments, final summary (agents run, N posted, overall recommendation: Approve / Request Changes / Approve with Suggestions).
 
 ---
 
@@ -701,12 +711,12 @@ Generates a weekly progress report (completed, in-progress, blocked, upcoming) r
 | `/architecture:update-architecture-docs` | architecture | Stale doc report + ADRs |
 | `/cloud:cost-estimate` | cloud | Line-item cost breakdown + RI recommendations |
 | `/cloud:deploy` | cloud | Deploy execution + health report |
-| `/engineering:code-review` | engineering | Structured findings (Critical/Suggestion/Nit) |
+| `/engineering:code-review` | engineering | Multi-agent local review (Critical/Important/Suggestions) |
 | `/engineering:bug-fix` | engineering | Root cause + fix + regression test |
 | `/engineering:release-notes` | engineering | Formatted release notes |
 | `/engineering:document` | engineering | API docs / HOWTO / README / runbook |
 | `/engineering:coverage-audit` | engineering | Coverage report + generated tests |
-| `/engineering:pr-review` | engineering | ADO PR review with line-level comments |
+| `/engineering:pr-review` | engineering | Multi-agent ADO PR review with line-level comment posting |
 | `/azuredevops:import-workitems` | azuredevops | Bulk Feature→Story→Task creation from PRD/TDD or ad-hoc |
 | `/azuredevops:create-feature` | azuredevops | Single Feature + Stories + Tasks hierarchy |
 | `/azuredevops:create-userstory` | azuredevops | Single User Story with parent Feature link |

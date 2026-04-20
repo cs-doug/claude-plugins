@@ -1,81 +1,212 @@
 ---
-description: "Perform a comprehensive code review on staged changes or a PR"
-argument-hint: "[--pr <number>] [--files <glob>] [--focus security|performance|style]"
+description: "Comprehensive local code review using specialized agents"
+argument-hint: "[review-aspects]"
+allowed-tools: ["Bash", "Glob", "Grep", "Read", "Task"]
 ---
 
 # Code Review
 
-Perform a thorough code review covering code quality, security, performance, and test coverage. Uses a Technical Architect + Security Architect lens.
+Run a comprehensive code review using multiple specialized agents, each focusing on a different aspect of code quality.
 
-## Pre-flight Checks
-1. Detect scope: if `--pr` flag, read PR diff via GitHub MCP; if `--files`, glob those paths; otherwise review `git diff HEAD`
-2. Read `.claude/memory/project-state.md` for tech stack context
-3. Note the `--focus` flag if provided to prioritize that dimension
+**Review Aspects (optional):** "$ARGUMENTS"
 
-## Phase 1: Scope Detection
-- List all files changed and their change types (new/modified/deleted)
-- Summarize what the PR/changeset is trying to accomplish
-- Identify the highest-risk files (auth, data models, API contracts, config)
+## Review Workflow:
 
-## Phase 2: Code Quality
-For each file, check:
-- **Correctness**: does the code do what it claims? Edge cases covered?
-- **Readability**: are names clear? Are functions small and focused?
-- **Complexity**: cyclomatic complexity, deeply nested logic
-- **DRY violations**: duplicated logic that should be extracted
-- **Error handling**: are failures handled gracefully?
-- **Comments**: missing where logic is non-obvious; redundant elsewhere
+1. **Determine Review Scope + Pre-flight**
+   - Parse arguments to see if user requested specific review aspects
+   - Default: Run all applicable reviews
+   - Run `git diff --name-only HEAD` to get changed files
+   - **Stop early** if any condition is met:
+     - No changed files → "No changes to review."
+     - All changed files are lock/generated files (`package-lock.json`, `yarn.lock`, `*.min.js`, `*.pb.go`, `go.sum`, `*.generated.*`) → "Only generated/lock files changed — skipping review."
+   - **Discover CLAUDE.md files**: run `find . -name "CLAUDE.md" -o -name "CLAUDE.MD" | head -20` and filter to root-level plus any directories containing changed files. Store for passing to agents.
+   - **Collect git history**: for each changed file, run `git log --oneline -10 -- <file>`. Store per-file history (note files with bug-fix keywords: "fix", "bug", "revert", "hotfix").
 
-## Phase 3: Security Scan
-Apply OWASP Top 10 lens:
-- Input validation at every boundary
-- No hardcoded secrets or credentials
-- SQL/NoSQL injection prevention (parameterized queries)
-- XSS prevention in output rendering
-- Authentication and authorization checks on every route
-- Sensitive data in logs or responses
-- Dependency vulnerabilities (flag any new packages added)
+2. **Available Review Aspects:**
 
-## Phase 4: Performance
-- N+1 query patterns in loops
-- Missing database indexes for new query patterns
-- Synchronous calls that should be async
-- Large data loads without pagination
-- Missing caching opportunities
-- Memory leaks (event listeners, open connections not closed)
+   - **comments** - Analyze code comment accuracy and maintainability
+   - **tests** - Review test coverage quality and completeness
+   - **errors** - Check error handling for silent failures
+   - **types** - Analyze type design and invariants (if new types added)
+   - **code** - General code review for project guidelines
+   - **simplify** - Simplify code for clarity and maintainability
+   - **all** - Run all applicable reviews (default)
 
-## Phase 5: Test Coverage
-- Are new code paths covered by tests?
-- Are edge cases and error states tested?
-- Are tests meaningful (not just coverage padding)?
-- Are mocks appropriate or hiding real behavior?
+3. **Identify Changed Files**
+   - Run `git diff --name-only` to see modified files
+   - Identify file types and what reviews apply
 
-## Phase 6: Review Summary
-Output a structured review:
+4. **Determine Applicable Reviews**
 
-```markdown
-## Code Review Summary
+   Based on changes:
+   - **Always applicable**: code-reviewer (general quality)
+   - **If test files changed**: pr-test-analyzer
+   - **If comments/docs added**: comment-analyzer
+   - **If error handling changed**: silent-failure-hunter
+   - **If types added/modified**: type-design-analyzer
+   - **After passing review**: code-simplifier (polish and refine)
 
-**Overall**: ✅ Approve | 🔄 Request Changes | ⚠️ Needs Discussion
+5. **Launch Review Agents**
 
-### Critical Issues (must fix before merge)
-- [ ] [file:line] [description]
+   Pass the following context to each agent invocation:
+   - **CLAUDE.md paths** collected in Step 1 (agent reads these to apply project rules)
+   - **Git history** for files the agent will analyze (flags fragile areas with bug-fix history)
 
-### Suggestions (recommended improvements)
-- [ ] [file:line] [description]
+   **Sequential approach** (one at a time):
+   - Easier to understand and act on
+   - Each report is complete before next
+   - Good for interactive review
 
-### Nits (optional, low priority)
-- [ ] [file:line] [description]
+   **Parallel approach** (user can request):
+   - Launch all agents simultaneously
+   - Faster for comprehensive review
+   - Results come back together
 
-### Security Findings
-- [ ] [severity: HIGH/MED/LOW] [file:line] [description]
+6. **Aggregate Results with Confidence Filter**
 
-### Test Coverage
-- Coverage: [N]% (target: 80%)
-- Missing: [files/paths not covered]
+   After agents complete, apply confidence scoring before grouping:
+
+   | Inferred Confidence | Condition |
+   |---------------------|-----------|
+   | 85 | Explicit CLAUDE.md rule violation |
+   | 80 | Clear functional bug (null deref, missing await, etc.) |
+   | 70 | Performance/quality issue with clear impact |
+   | 55 | Stylistic / nitpick with no CLAUDE.md backing |
+
+   **Adjustments:**
+   - `+10` if the same file has bug-fix commits in git history (Step 1 data)
+   - `-20` if the issue is on an unmodified line (pre-existing)
+
+   **Drop any issue below confidence 80.**
+
+   Then summarize survivors:
+   - **Critical Issues** (must fix before merge)
+   - **Important Issues** (should fix)
+   - **Suggestions** (nice to have)
+   - **Positive Observations** (what's good)
+
+7. **Provide Action Plan**
+
+   Organize findings:
+   ```markdown
+   # Code Review Summary
+
+   ## Critical Issues (X found)
+   - [agent-name]: Issue description [file:line]
+
+   ## Important Issues (X found)
+   - [agent-name]: Issue description [file:line]
+
+   ## Suggestions (X found)
+   - [agent-name]: Suggestion [file:line]
+
+   ## Strengths
+   - What's well-done in this PR
+
+   ## Recommended Action
+   1. Fix critical issues first
+   2. Address important issues
+   3. Consider suggestions
+   4. Re-run review after fixes
+   ```
+
+## Usage Examples:
+
+**Full review (default):**
+```
+/engineering:code-review
 ```
 
-## Error Handling
-- No diff found: report "No staged changes detected"
-- Binary files or generated code: skip and note in summary
-- PR not accessible: fall back to local diff
+**Specific aspects:**
+```
+/engineering:code-review tests errors
+# Reviews only test coverage and error handling
+
+/engineering:code-review comments
+# Reviews only code comments
+
+/engineering:code-review simplify
+# Simplifies code after passing review
+```
+
+**Parallel review:**
+```
+/engineering:code-review all parallel
+# Launches all agents in parallel
+```
+
+## Agent Descriptions:
+
+**comment-analyzer**:
+- Verifies comment accuracy vs code
+- Identifies comment rot
+- Checks documentation completeness
+
+**pr-test-analyzer**:
+- Reviews behavioral test coverage
+- Identifies critical gaps
+- Evaluates test quality
+
+**silent-failure-hunter**:
+- Finds silent failures
+- Reviews catch blocks
+- Checks error logging
+
+**type-design-analyzer**:
+- Analyzes type encapsulation
+- Reviews invariant expression
+- Rates type design quality
+
+**code-reviewer**:
+- Checks CLAUDE.md compliance
+- Detects bugs and issues
+- Reviews general code quality
+
+**code-simplifier**:
+- Simplifies complex code
+- Improves clarity and readability
+- Applies project standards
+- Preserves functionality
+
+## Tips:
+
+- **Run early**: Before creating PR, not after
+- **Focus on changes**: Agents analyze git diff by default
+- **Address critical first**: Fix high-priority issues before lower priority
+- **Re-run after fixes**: Verify issues are resolved
+- **Use specific reviews**: Target specific aspects when you know the concern
+
+## Workflow Integration:
+
+**Before committing:**
+```
+1. Write code
+2. Run: /engineering:code-review code errors
+3. Fix any critical issues
+4. Commit
+```
+
+**Before creating PR:**
+```
+1. Stage all changes
+2. Run: /engineering:code-review all
+3. Address all critical and important issues
+4. Run specific reviews again to verify
+5. Create PR
+```
+
+**After PR feedback:**
+```
+1. Make requested changes
+2. Run targeted reviews based on feedback
+3. Verify issues are resolved
+4. Push updates
+```
+
+## Notes:
+
+- Agents run autonomously and return detailed reports
+- Each agent focuses on its specialty for deep analysis
+- Results are actionable with specific file:line references
+- Agents use appropriate models for their complexity
+- All agents available in `/agents` list
