@@ -10,7 +10,7 @@ Fetch every open review thread on an Azure DevOps pull request, optionally layer
 ## Prerequisites
 
 ```bash
-pip install -r scripts/requirements.txt
+pip install -r .claude/scripts/requirements.txt
 export AZURE_DEVOPS_ORG_URL="https://dev.azure.com/your-org"
 export AZURE_PERSONAL_ACCESS_TOKEN="your-pat"
 export AZURE_DEVOPS_PROJECT="YourProject"   # optional default
@@ -38,7 +38,7 @@ Parse `$ARGUMENTS` for a PR URL or explicit `--pr-id`/`--repo`/`--project` flags
 
 **If no URL and no `--pr-id`** — list PRs:
 ```bash
-python3 scripts/ado_pr_review.py list-my-prs
+python3 .claude/scripts/ado_pr_review.py list-my-prs
 ```
 Display as a numbered table and ask: "Which PR? (enter number)" — wait for selection.
 
@@ -47,9 +47,9 @@ Display as a numbered table and ask: "Which PR? (enter number)" — wait for sel
 ## Step 2: Fetch Open Threads
 
 ```bash
-python3 scripts/ado_pr_review.py get-pr-comments --pr-url "$PR_URL"
+python3 .claude/scripts/ado_pr_review.py get-pr-comments --pr-url "$PR_URL"
 # or:
-python3 scripts/ado_pr_review.py get-pr-comments \
+python3 .claude/scripts/ado_pr_review.py get-pr-comments \
   --pr-id "$PR_ID" --repo "$REPO" --project "$PROJECT"
 ```
 
@@ -83,7 +83,7 @@ Run a full AI code review and include new findings? [yes/no]
 
 If yes (or `--review`):
 ```bash
-python3 scripts/ado_pr_review.py get-pr-diff --pr-url "$PR_URL"
+python3 .claude/scripts/ado_pr_review.py get-pr-diff --pr-url "$PR_URL"
 ```
 
 Analyze `diff_full` across all 5 dimensions (Security, Correctness, Performance, Code Quality, Test Coverage). Append findings as new entries to the comment list, tagged `[NEW]`:
@@ -128,7 +128,7 @@ Fix this comment? [yes / skip / stop]
 3. Apply a targeted edit with the `Edit` tool — change only what the comment asks for
 4. Immediately resolve the thread:
    ```bash
-   python3 scripts/ado_pr_review.py resolve-thread \
+   python3 .claude/scripts/ado_pr_review.py resolve-thread \
      --thread-id "$THREAD_ID" --pr-id "$PR_ID" \
      --repo "$REPO" --project "$PROJECT"
    ```

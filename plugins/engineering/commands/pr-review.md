@@ -10,7 +10,7 @@ Perform a complete AI-powered code review on an Azure DevOps pull request using 
 ## Prerequisites
 
 ```bash
-pip install -r scripts/requirements.txt
+pip install -r .claude/scripts/requirements.txt
 export AZURE_DEVOPS_ORG_URL="https://dev.azure.com/your-org"
 export AZURE_PERSONAL_ACCESS_TOKEN="your-pat"
 export AZURE_DEVOPS_PROJECT="YourProject"   # optional default
@@ -38,7 +38,7 @@ Parse `$ARGUMENTS` for a PR URL or explicit `--pr-id`/`--repo`/`--project` flags
 
 **If no URL and no `--pr-id`** — list PRs assigned to the current user:
 ```bash
-python3 scripts/ado_pr_review.py list-my-prs
+python3 .claude/scripts/ado_pr_review.py list-my-prs
 ```
 Parse the JSON output. If `total_prs` is 0, respond: "No active PRs found where you are a reviewer." and stop.
 
@@ -61,11 +61,11 @@ Run the diff command (use `--pr-url` when available):
 
 ```bash
 # Preferred — when PR URL is known:
-python3 scripts/ado_pr_review.py get-pr-diff \
+python3 .claude/scripts/ado_pr_review.py get-pr-diff \
   --pr-url "$PR_URL" --work-dir "$WORK_DIR"
 
 # Fallback — with explicit coordinates:
-python3 scripts/ado_pr_review.py get-pr-diff \
+python3 .claude/scripts/ado_pr_review.py get-pr-diff \
   --pr-id "$PR_ID" \
   --repo "$REPO" \
   --project "$PROJECT" \
@@ -88,7 +88,7 @@ Parse the JSON output.
 Find guidelines files relevant to the changed files:
 
 ```bash
-python3 scripts/ado_pr_review.py discover-claude-md \
+python3 .claude/scripts/ado_pr_review.py discover-claude-md \
   --work-dir "$WORK_DIR" \
   --file-paths $(echo "$CHANGED_FILES" | tr '\n' ' ')
 ```
@@ -102,7 +102,7 @@ Store the returned `claude_md_files` list. If non-empty, display: "Found N CLAUD
 Fetch commit history for changed files (uses the clone from Step 2):
 
 ```bash
-python3 scripts/ado_pr_review.py get-git-context \
+python3 .claude/scripts/ado_pr_review.py get-git-context \
   --work-dir "$WORK_DIR" \
   --file-paths $(echo "$CHANGED_FILES" | tr '\n' ' ')
 ```
@@ -114,7 +114,7 @@ Store the returned `history` array. Display the summary line (e.g. "4 files anal
 Fetch review threads from recent completed PRs on the same target branch:
 
 ```bash
-python3 scripts/ado_pr_review.py get-prior-pr-comments \
+python3 .claude/scripts/ado_pr_review.py get-prior-pr-comments \
   --pr-id "$PR_ID" --repo "$REPO" --project "$PROJECT"
 ```
 
@@ -352,7 +352,7 @@ Format:
 
 Then run:
 ```bash
-python3 scripts/ado_pr_review.py add-comments \
+python3 .claude/scripts/ado_pr_review.py add-comments \
   --pr-id "$PR_ID" \
   --repo "$REPO" \
   --project "$PROJECT" \

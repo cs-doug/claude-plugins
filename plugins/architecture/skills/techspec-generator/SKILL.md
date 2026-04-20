@@ -434,7 +434,7 @@ the rows array.
 ## Step 5 — Validate and deliver
 
 ```bash
-python scripts/office/validate.py TechSpec-FeatureName.docx
+python .claude/scripts/office/validate.py TechSpec-FeatureName.docx
 ```
 
 If validation fails: unpack → fix XML → repack.

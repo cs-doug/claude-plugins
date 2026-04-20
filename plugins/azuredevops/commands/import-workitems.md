@@ -10,12 +10,12 @@ Bulk-create Azure DevOps work items (Features, User Stories, Tasks) in a single 
 - **Document mode** (default): reads an existing PRD and/or TDD markdown file, extracts work items, creates them all at once
 - **Ad-hoc mode** (`--adhoc`): you describe what to create conversationally, Claude structures the JSON, then creates everything
 
-All creation is handled by `scripts/ado_bulk_create.py` using the `azure-devops` Python SDK — no MCP tool calls, no `az` CLI, no per-item confirmation.
+All creation is handled by `.claude/scripts/ado_bulk_create.py` using the `azure-devops` Python SDK — no MCP tool calls, no `az` CLI, no per-item confirmation.
 
 ## Prerequisites
 
 ```bash
-pip install -r scripts/requirements.txt
+pip install -r .claude/scripts/requirements.txt
 export AZURE_DEVOPS_ORG_URL="https://dev.azure.com/your-org"
 export AZURE_PERSONAL_ACCESS_TOKEN="your-pat"
 export AZURE_DEVOPS_PROJECT="YourProject"   # optional if --project is passed
@@ -132,7 +132,7 @@ Wait for user confirmation before calling the script.
 Write the manifest to `/tmp/ado_import_<timestamp>.json`, then run:
 
 ```bash
-python3 scripts/ado_bulk_create.py --input /tmp/ado_import_<timestamp>.json
+python3 .claude/scripts/ado_bulk_create.py --input /tmp/ado_import_<timestamp>.json
 ```
 
 The script prints its own progress and summary. Do not echo each creation — the script handles output.
@@ -190,7 +190,7 @@ The script exits with code 1 if any items failed. On failure, it prints re-run h
 To re-run only failed items, create a new manifest with just the failed items and call:
 
 ```bash
-python3 scripts/ado_bulk_create.py --input /tmp/ado_retry.json
+python3 .claude/scripts/ado_bulk_create.py --input /tmp/ado_retry.json
 ```
 
 ---

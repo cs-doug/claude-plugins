@@ -156,7 +156,7 @@ Commands are namespaced by plugin. Use `/plugin:command` syntax in Claude Code.
 ├── .mcp.json                      # MCP server config (Firecrawl, Perplexity, Playwright, Hunter, GitHub)
 ├── .claude-plugin/
 │   └── marketplace.json           # Plugin registry (references all 7 plugin.json manifests)
-├── scripts/
+├── .claude/scripts/
 │   ├── setup-symlinks.sh          # One-time setup after clone
 │   ├── sync-commands.sh           # Sync plugin commands → Copilot prompts
 │   ├── ado_pr_review.py           # PR review: list PRs, fetch git diff, post line-level comments, discover CLAUDE.md, git history, prior PR comments
@@ -184,7 +184,7 @@ Commands are namespaced by plugin. Use `/plugin:command` syntax in Claude Code.
 ```bash
 git clone <this-repo>
 cd my-ai-agent-team
-bash scripts/setup-symlinks.sh
+bash .claude/scripts/setup-symlinks.sh
 ```
 
 ### 2. Configure MCP tools
@@ -222,7 +222,7 @@ Edit `.claude/memory/project-state.md` with your project's tech stack and contex
 | GitHub Copilot | ✅ Via symlinks + sync | `.github/` directory |
 | Cursor | ✅ Via AGENTS.md symlink | Root `AGENTS.md` |
 
-The `scripts/setup-symlinks.sh` script wires everything up after clone. The `scripts/sync-commands.sh` script (also runs in CI on push) translates Claude commands to Copilot prompt format automatically.
+The `.claude/scripts/setup-symlinks.sh` script wires everything up after clone. The `.claude/scripts/sync-commands.sh` script (also runs in CI on push) translates Claude commands to Copilot prompt format automatically.
 
 ---
 

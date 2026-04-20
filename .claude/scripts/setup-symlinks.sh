@@ -47,5 +47,5 @@ setup_symlink "../.claude/CLAUDE.md" ".github/copilot-instructions.md" "GitHub C
 
 echo ""
 echo "Symlinks configured. Now run:"
-echo "  bash scripts/sync-commands.sh"
+echo "  bash .claude/scripts/sync-commands.sh"
 echo "to generate .github/prompts/ from plugin commands"

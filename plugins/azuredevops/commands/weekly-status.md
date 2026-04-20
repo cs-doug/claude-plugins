@@ -35,7 +35,7 @@ Extract all flags from `$ARGUMENTS`. Default `--week-start` to last Monday if no
 ## Step 2: Run the script
 
 ```bash
-python3 scripts/ado_weekly_status.py \
+python3 .claude/scripts/ado_weekly_status.py \
   [--project "$PROJECT"] \
   [--sprint "$SPRINT"] \
   [--team "$TEAM"] \

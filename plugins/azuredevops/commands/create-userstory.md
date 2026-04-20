@@ -37,7 +37,7 @@ Extract all flags from `$ARGUMENTS`.
 ## Step 2: Run the script
 
 ```bash
-python3 scripts/ado_create_userstory.py \
+python3 .claude/scripts/ado_create_userstory.py \
   --title "$TITLE" \
   --description "$DESCRIPTION" \
   --acceptance-criteria "$AC" \

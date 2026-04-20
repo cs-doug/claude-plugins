@@ -23,7 +23,7 @@ cd my-ai-agent-team
 
 ### Step 2: Run the setup script
 ```bash
-bash scripts/setup-symlinks.sh
+bash .claude/scripts/setup-symlinks.sh
 ```
 
 This creates:
@@ -32,7 +32,7 @@ This creates:
 
 ### Step 3: Generate Copilot prompts
 ```bash
-bash scripts/sync-commands.sh
+bash .claude/scripts/sync-commands.sh
 ```
 
 This translates `plugins/*/commands/*.md` → `.github/prompts/*.prompt.md` with Copilot-compatible syntax. Runs automatically in CI on every push that changes plugin commands.
@@ -316,7 +316,7 @@ You are a [role] specializing in [domain].
 
 ### Add a new slash command
 1. Create `plugins/<plugin>/commands/<command-name>.md`
-2. Run `bash scripts/sync-commands.sh` to generate the Copilot prompt
+2. Run `bash .claude/scripts/sync-commands.sh` to generate the Copilot prompt
 3. Invoke it as `/<plugin>:<command-name>` in Claude Code
 
 ### Add a new skill
@@ -363,7 +363,7 @@ Run `/mcp` in Claude Code to see server status. Check that environment variables
 Verify scripts are executable: `ls -la .claude/hooks/`. If not: `chmod +x .claude/hooks/*.sh`.
 
 **Copilot prompts out of sync?**
-Run `bash scripts/sync-commands.sh` manually, or push a change to `plugins/*/commands/` to trigger the CI workflow.
+Run `bash .claude/scripts/sync-commands.sh` manually, or push a change to `plugins/*/commands/` to trigger the CI workflow.
 
 **Coverage audit failing to detect framework?**
 Use the explicit flag: `/engineering:coverage-audit --framework jest` or `pytest` or `go`.

@@ -32,7 +32,7 @@ Extract all flags from `$ARGUMENTS`.
 ## Step 2: Run the script
 
 ```bash
-python3 scripts/ado_capacity_plan.py \
+python3 .claude/scripts/ado_capacity_plan.py \
   [--sprint "$SPRINT"] \
   [--team "$TEAM"] \
   [--project "$PROJECT"] \

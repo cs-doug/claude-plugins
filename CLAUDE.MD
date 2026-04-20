@@ -6,10 +6,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ```bash
 # One-time setup after clone (creates symlinks for Copilot + Cursor compatibility)
-bash scripts/setup-symlinks.sh
+bash .claude/scripts/setup-symlinks.sh
 
 # Sync plugin commands → GitHub Copilot prompt format
-bash scripts/sync-commands.sh
+bash .claude/scripts/sync-commands.sh
 ```
 
 CI is handled by two Azure Pipelines workflows:
@@ -88,7 +88,7 @@ Configured in `.mcp.json` — 5 tools with API keys via env vars: `firecrawl`, `
 
 ### Dual-Tool Compatibility
 
-`scripts/setup-symlinks.sh` creates symlinks so the same agent/command definitions work in GitHub Copilot Chat (`@workspace /command`) and Cursor. `scripts/sync-commands.sh` translates plugin commands to Copilot `.github/prompts/` format.
+`.claude/scripts/setup-symlinks.sh` creates symlinks so the same agent/command definitions work in GitHub Copilot Chat (`@workspace /command`) and Cursor. `.claude/scripts/sync-commands.sh` translates plugin commands to Copilot `.github/prompts/` format.
 
 ---
 
