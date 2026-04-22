@@ -31,7 +31,7 @@ Extract `--sprint`, `--team`, `--project` from `$ARGUMENTS`.
 ## Step 2: Run the script
 
 ```bash
-python3 .claude/scripts/ado_sprint_status.py \
+python3 plugins/azuredevops/scripts/ado_sprint_status.py \
   [--sprint "$SPRINT"] \
   [--team "$TEAM"] \
   [--project "$PROJECT"]

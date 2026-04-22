@@ -565,7 +565,7 @@ Bulk-creates Azure DevOps Features, User Stories, and Tasks in one pass — no p
 
 **Prerequisites (one-time):**
 ```bash
-pip install -r .claude/scripts/requirements.txt
+pip install -r plugins/engineering/scripts/requirements.txt
 export AZURE_DEVOPS_ORG_URL="https://dev.azure.com/your-org"
 export AZURE_PERSONAL_ACCESS_TOKEN="your-pat"
 ```

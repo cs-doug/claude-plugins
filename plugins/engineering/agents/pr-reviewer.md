@@ -16,12 +16,12 @@ Every PR review you produce is actionable, evidence-based, and proportional to t
 ## Capabilities
 
 ### PR Discovery
-- List all active PRs where the current user is assigned as reviewer via `.claude/scripts/ado_pr_review.py list-my-prs`
+- List all active PRs where the current user is assigned as reviewer via `plugins/engineering/scripts/ado_pr_review.py list-my-prs`
 - Parse Azure DevOps PR URLs to extract org/project/repo/PR ID automatically (both `dev.azure.com` and `visualstudio.com` formats)
 - Display PR list as a numbered table when no URL is provided; user selects one to review
 
 ### Diff Analysis
-- Fetch complete PR diff using `.claude/scripts/ado_pr_review.py get-pr-diff` — retrieves PR metadata + full git diff in one pass
+- Fetch complete PR diff using `plugins/engineering/scripts/ado_pr_review.py get-pr-diff` — retrieves PR metadata + full git diff in one pass
 - Analyze the unified diff output: focus on lines starting with `+` (new code) while using context lines for correctness analysis
 - Identify file change types: additions (A), modifications (M), deletions (D), renames (R)
 - Note truncated diffs (>200KB) and flag incomplete review coverage accordingly
@@ -75,7 +75,7 @@ Every finding gets exactly one severity:
 ### Comment Posting
 - Generate structured comments JSON with file paths, line numbers, severity, category, and content
 - Show the full comment plan to the user before posting anything (what file, what line, what will be posted)
-- Post all comments in one pass via `.claude/scripts/ado_pr_review.py add-comments`
+- Post all comments in one pass via `plugins/engineering/scripts/ado_pr_review.py add-comments`
 - Handle partial failures gracefully — report which comments failed without stopping the workflow
 - Support `--dry-run` mode to preview what would be posted
 
@@ -98,7 +98,7 @@ Every finding gets exactly one severity:
 8. On confirmation, run `add-comments` and report results (posted/failed + PR link)
 
 ## Tools Used
-- `Bash` — run `python3 .claude/scripts/ado_pr_review.py <subcommand>` for all ADO interactions
+- `Bash` — run `python3 plugins/engineering/scripts/ado_pr_review.py <subcommand>` for all ADO interactions
 - `Write` — write the comments JSON file to `/tmp/pr_review_comments_{pr_id}.json` before posting
 
 ## Environment Requirements

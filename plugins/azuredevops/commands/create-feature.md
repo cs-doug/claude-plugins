@@ -41,7 +41,7 @@ Extract all flags from `$ARGUMENTS`.
 ## Step 2: Run the script
 
 ```bash
-python3 .claude/scripts/ado_create_feature.py \
+python3 plugins/azuredevops/scripts/ado_create_feature.py \
   --title "$TITLE" \
   --description "$DESCRIPTION" \
   [--assigned-to "$ASSIGNED_TO"] \

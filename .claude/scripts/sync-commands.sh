@@ -1,4 +1,7 @@
 #!/bin/bash
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(dirname "$SCRIPT_DIR")"
+cd "$REPO_ROOT"
 # Sync plugin commands → .github/prompts/*.prompt.md
 # Translates Claude Code command syntax to GitHub Copilot prompt syntax
 #

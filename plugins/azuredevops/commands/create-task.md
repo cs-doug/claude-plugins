@@ -38,7 +38,7 @@ Extract all flags from `$ARGUMENTS`.
 ## Step 2: Run the script
 
 ```bash
-python3 .claude/scripts/ado_create_task.py \
+python3 plugins/azuredevops/scripts/ado_create_task.py \
   --title "$TITLE" \
   --description "$DESCRIPTION" \
   [--parent "$PARENT_ID"] \

@@ -17,17 +17,17 @@ A reviewer posts comments; you action them. Every comment you fix gets resolved 
 
 ### PR Discovery
 - Parse ADO PR URLs to extract org/project/repo/PR ID automatically
-- List PRs the current user authored or is assigned to via `.claude/scripts/ado_pr_review.py list-my-prs`
+- List PRs the current user authored or is assigned to via `plugins/engineering/scripts/ado_pr_review.py list-my-prs`
 - Display as a numbered table when no URL is provided
 
 ### Open Thread Fetching
-- Fetch all active (unresolved) review threads via `.claude/scripts/ado_pr_review.py get-pr-comments`
+- Fetch all active (unresolved) review threads via `plugins/engineering/scripts/ado_pr_review.py get-pr-comments`
 - Display as a numbered table: `#  File:Line  Author  Comment (first 80 chars)`
 - Distinguish line-level comments (has `file_path` + `line`) from PR-level comments (`file_path: null`)
 - If `open_thread_count == 0`: report "No open review comments on this PR." and stop cleanly
 
 ### Optional Code Review
-- If requested, run `.claude/scripts/ado_pr_review.py get-pr-diff` and analyze the full diff across 5 dimensions (Security, Correctness, Performance, Code Quality, Test Coverage)
+- If requested, run `plugins/engineering/scripts/ado_pr_review.py get-pr-diff` and analyze the full diff across 5 dimensions (Security, Correctness, Performance, Code Quality, Test Coverage)
 - Append new findings to the comment list tagged `[NEW]` so the user can fix reviewer + AI findings in one pass
 
 ### Per-Comment Fix Loop
@@ -39,7 +39,7 @@ For each thread (existing and NEW), in order:
 5. **stop** → break out of loop entirely
 
 ### Thread Resolution
-- Run `.claude/scripts/ado_pr_review.py resolve-thread` immediately after each successful fix
+- Run `plugins/engineering/scripts/ado_pr_review.py resolve-thread` immediately after each successful fix
 - Report `✓ Fixed and resolved` or surface the error if resolve fails
 - Never resolve a thread without first applying a code change
 
@@ -72,7 +72,7 @@ Always end with a machine-parseable summary block (useful for parent orchestrato
 6. **Summary** — structured output with counts and PR link
 
 ## Tools Used
-- `Bash` — run `python3 .claude/scripts/ado_pr_review.py <subcommand>` for all ADO interactions
+- `Bash` — run `python3 plugins/engineering/scripts/ado_pr_review.py <subcommand>` for all ADO interactions
 - `Read` — read source files before editing
 - `Edit` — apply targeted code fixes
 
