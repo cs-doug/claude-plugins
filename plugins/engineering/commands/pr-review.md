@@ -1,11 +1,11 @@
 ---
-description: "Review an Azure DevOps PR with multi-agent analysis, then post line-level comments"
-argument-hint: "[<pr-url>] [--pr-id <id> --repo <name> --project <name>] [--focus security|performance|quality] [--aspects comments|tests|errors|types|code|simplify|all]"
+description: "Review an Azure DevOps PR with multi-agent analysis, then post precise inline line-level comments"
+argument-hint: "[<pr-url>] [--pr-id <id> --repo <name> --project <name>] [--focus security|performance|quality] [--aspects comments|tests|errors|types|code|simplify|all] [--sequential]"
 ---
 
 # PR Review
 
-Perform a complete AI-powered code review on an Azure DevOps pull request using multiple specialized agents, then post precise line-level comments with user confirmation.
+Perform a complete AI-powered code review on an Azure DevOps pull request using multiple specialized agents running in parallel, then post precise inline line-level comments with user confirmation.
 
 ## Prerequisites
 
@@ -18,6 +18,12 @@ export AZURE_DEVOPS_PROJECT="YourProject"   # optional default
 
 PAT scopes required: **Code (Read)**, **Pull Request Threads (Read & Write)**.
 
+**Environment auto-sourcing:** If `AZURE_PERSONAL_ACCESS_TOKEN` is not set, attempt to source it automatically before failing:
+```bash
+[ -z "$AZURE_PERSONAL_ACCESS_TOKEN" ] && source ~/.zshrc 2>/dev/null || source ~/.bashrc 2>/dev/null
+```
+If still missing after sourcing, print the exact export commands needed and stop.
+
 ## Arguments
 
 | Argument | Description |
@@ -28,17 +34,63 @@ PAT scopes required: **Code (Read)**, **Pull Request Threads (Read & Write)**.
 | `--project <name>` | ADO project name (overrides env var) |
 | `--focus <dim>` | Apply extra scrutiny to a dimension: `security`, `performance`, or `quality` |
 | `--aspects <list>` | Comma-separated agent aspects to run: `comments`, `tests`, `errors`, `types`, `code`, `simplify`, `all` (default: `all`) |
+| `--sequential` | Run agents one at a time instead of in parallel (default: parallel) |
+
+## Step 0: Resolve Script Path + Env Vars
+
+Before any other step, resolve the helper script location and validate environment:
+
+```python
+import os, subprocess, sys
+
+# 1. Resolve script path — check plugin cache first, fall back to repo-relative
+import glob
+candidates = sorted(glob.glob(os.path.expanduser(
+    "~/.claude/plugins/cache/*/engineering/*/scripts/ado_pr_review.py"
+)), reverse=True)
+ADO_SCRIPT = candidates[0] if candidates else "plugins/engineering/scripts/ado_pr_review.py"
+
+if not os.path.exists(ADO_SCRIPT):
+    print(f"ERROR: ado_pr_review.py not found. Checked: {ADO_SCRIPT}")
+    sys.exit(1)
+
+# 2. Validate env vars — auto-source shell profile if missing
+if not os.environ.get("AZURE_PERSONAL_ACCESS_TOKEN"):
+    for profile in ["~/.zshrc", "~/.bashrc", "~/.bash_profile"]:
+        expanded = os.path.expanduser(profile)
+        if os.path.exists(expanded):
+            result = subprocess.run(
+                f"source {expanded} && env", shell=True, capture_output=True, text=True, executable="/bin/zsh"
+            )
+            for line in result.stdout.splitlines():
+                if "=" in line:
+                    k, _, v = line.partition("=")
+                    if k in ("AZURE_PERSONAL_ACCESS_TOKEN", "AZURE_DEVOPS_ORG_URL", "AZURE_DEVOPS_PROJECT"):
+                        os.environ[k] = v
+            break
+
+PAT = os.environ.get("AZURE_PERSONAL_ACCESS_TOKEN", "")
+ORG = os.environ.get("AZURE_DEVOPS_ORG_URL", "")
+if not PAT or not ORG:
+    print("ERROR: AZURE_DEVOPS_ORG_URL and AZURE_PERSONAL_ACCESS_TOKEN must be set.")
+    print('  export AZURE_DEVOPS_ORG_URL="https://dev.azure.com/your-org"')
+    print('  export AZURE_PERSONAL_ACCESS_TOKEN="your-pat"')
+    sys.exit(1)
+
+import base64
+B64 = base64.b64encode(f":{PAT}".encode()).decode()
+```
 
 ## Step 1: Resolve the PR
 
 Parse `$ARGUMENTS` for a PR URL or explicit `--pr-id`/`--repo`/`--project` flags.
 
 **If a PR URL is provided** (e.g. `https://dev.azure.com/org/proj/_git/repo/pullrequest/456`):
-→ Proceed directly to Step 2 with that URL.
+→ Extract `ORG_URL`, `PROJECT`, `REPO`, `PR_ID` from the URL and proceed to Step 2.
 
 **If no URL and no `--pr-id`** — list PRs assigned to the current user:
 ```bash
-python3 plugins/engineering/scripts/ado_pr_review.py list-my-prs
+python3 "$ADO_SCRIPT" list-my-prs
 ```
 Parse the JSON output. If `total_prs` is 0, respond: "No active PRs found where you are a reviewer." and stop.
 
@@ -53,72 +105,130 @@ Ask the user: "Which PR would you like to review? (enter number)" — wait for t
 
 **If `--pr-id`, `--repo`, `--project` are all provided** → use those directly.
 
-## Step 2: Fetch PR Diff + Pre-flight Eligibility
+## Step 2: Fetch PR Metadata + Diff
 
-Set the work directory: `WORK_DIR=/tmp/pr_review_${PR_ID}`
+### 2a. Fetch PR metadata via REST API
 
-Run the diff command (use `--pr-url` when available):
+```python
+import json, urllib.request
 
-```bash
-# Preferred — when PR URL is known:
-python3 plugins/engineering/scripts/ado_pr_review.py get-pr-diff \
-  --pr-url "$PR_URL" --work-dir "$WORK_DIR"
+def ado_get(path):
+    url = f"{ORG}/{PROJECT}/_apis/git/repositories/{REPO}/{path}"
+    req = urllib.request.Request(url, headers={"Authorization": f"Basic {B64}"})
+    with urllib.request.urlopen(req) as r:
+        return json.load(r)
 
-# Fallback — with explicit coordinates:
-python3 plugins/engineering/scripts/ado_pr_review.py get-pr-diff \
-  --pr-id "$PR_ID" \
-  --repo "$REPO" \
-  --project "$PROJECT" \
-  --work-dir "$WORK_DIR"
+pr = ado_get(f"pullRequests/{PR_ID}?api-version=7.1")
+SOURCE_COMMIT = pr["lastMergeSourceCommit"]["commitId"]
+TARGET_COMMIT = pr["lastMergeTargetCommit"]["commitId"]
+
+# Get latest iteration ID (needed for inline comment anchoring in Step 9)
+iterations = ado_get(f"pullRequests/{PR_ID}/iterations?api-version=7.1")["value"]
+LATEST_ITER = max(i["id"] for i in iterations)
+FIRST_ITER  = min(i["id"] for i in iterations)   # typically 1
 ```
 
-Parse the JSON output.
-- If `errors` is non-empty and `diff_full` is empty: clean up `$WORK_DIR` and stop.
-- If `errors` is non-empty but `diff_full` is present: note the errors (e.g. truncation) and continue.
-- If `truncated` is true: add a note in the review summary that the diff was truncated at 200KB and some files may not be reviewed.
+### 2b. Fetch changed files list
 
-**Pre-flight eligibility check** — stop early (print reason and clean up `$WORK_DIR`) if any of:
-- `pr.is_draft == true` → "PR #N is a draft — skipping review."
-- `pr.pr_status` is `"abandoned"` or `"completed"` → "PR #N is closed — skipping review."
-- `pr.my_vote` is `10` (approved) or `5` (approved with suggestions) → ask: "You already approved PR #N. Re-review anyway? [yes/no]" — stop if no.
-- `pr.title` matches (case-insensitive): `[WIP]`, `[DO NOT MERGE]`, `WIP:`, `chore: bump`, `dependabot`, `automated` → "PR appears automated or WIP — skipping review."
-
-## Step 2.5: CLAUDE.md Discovery
-
-Find guidelines files relevant to the changed files:
-
-```bash
-python3 plugins/engineering/scripts/ado_pr_review.py discover-claude-md \
-  --work-dir "$WORK_DIR" \
-  --file-paths $(echo "$CHANGED_FILES" | tr '\n' ' ')
+```python
+changes_resp = ado_get(
+    f"pullRequests/{PR_ID}/iterations/{LATEST_ITER}/changes?api-version=7.1"
+)
+changed_files = [
+    c["item"]["path"]
+    for c in changes_resp.get("changeEntries", [])
+    if not c["item"].get("isFolder")
+]
 ```
 
-Where `$CHANGED_FILES` is the list of `path` values from the `files` array returned in Step 2.
+### 2c. Reconstruct diff via REST API (no git clone needed)
 
-Store the returned `claude_md_files` list. If non-empty, display: "Found N CLAUDE.md file(s): [paths]". Pass this list to each agent so they can reference project rules when scoring confidence.
+**Do NOT use `get-pr-diff` / git clone** — it fails in many environments due to hostname construction issues. Instead, fetch file content directly and build the diff in Python:
 
-## Step 2.6: Git History Context
+```python
+import difflib, urllib.parse, concurrent.futures
 
-Fetch commit history for changed files (uses the clone from Step 2):
+def fetch_file(path, commit):
+    encoded = urllib.parse.quote(path)
+    try:
+        return ado_get(
+            f"items?path={encoded}&version={commit}&versionType=commit&api-version=7.1"
+        )
+    except Exception:
+        return ""
 
-```bash
-python3 plugins/engineering/scripts/ado_pr_review.py get-git-context \
-  --work-dir "$WORK_DIR" \
-  --file-paths $(echo "$CHANGED_FILES" | tr '\n' ' ')
+def build_file_diff(path):
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
+        f_old = ex.submit(fetch_file, path, TARGET_COMMIT)
+        f_new = ex.submit(fetch_file, path, SOURCE_COMMIT)
+        old_content = f_old.result()
+        new_content = f_new.result()
+
+    old_lines = old_content.splitlines(keepends=True) if old_content else []
+    new_lines = new_content.splitlines(keepends=True) if new_content else []
+    return "".join(difflib.unified_diff(
+        old_lines, new_lines,
+        fromfile=f"a{path}", tofile=f"b{path}", n=8
+    ))
+
+# Fetch all file diffs concurrently
+SKIP_PATTERNS = {
+    "package-lock.json", "yarn.lock", "go.sum",
+    ".min.js", ".pb.go", ".generated.", ".min.css",
+}
+reviewable_files = [
+    p for p in changed_files
+    if not any(pat in p for pat in SKIP_PATTERNS)
+]
+
+with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
+    diffs = dict(zip(reviewable_files, ex.map(build_file_diff, reviewable_files)))
+
+diff_full = "\n".join(diffs.values())
 ```
 
-Store the returned `history` array. Display the summary line (e.g. "4 files analyzed, 2 bug-related commits in history"). Pass to agents to flag files with a history of bug-fix commits.
+**Send agents only diff hunks, not full file contents.** Trim the diff to changed lines plus 8 lines of surrounding context (the `n=8` parameter above). This reduces agent context by 70–80% for large files and is the single biggest speed improvement.
 
-## Step 2.7: Prior PR Comments
+**Pre-flight eligibility check** — stop early if any of:
+- `pr["isDraft"] == True` → "PR #N is a draft — skipping review."
+- `pr["status"]` is `"abandoned"` or `"completed"` → "PR #N is closed — skipping review."
+- Current user's vote is `10` (approved) or `5` (approved with suggestions) → ask: "You already approved PR #N. Re-review anyway? [yes/no]" — stop if no.
+- `pr["title"]` matches (case-insensitive): `[WIP]`, `[DO NOT MERGE]`, `WIP:`, `chore: bump`, `dependabot`, `automated` → "PR appears automated or WIP — skipping review."
 
-Fetch review threads from recent completed PRs on the same target branch:
+## Steps 2.5 + 2.6 + 2.7: Run Concurrently
+
+Launch all three commands **in parallel** (single message, multiple tool calls). Proceed to Step 3 once all three complete.
+
+### 2.5 — CLAUDE.md Discovery
 
 ```bash
-python3 plugins/engineering/scripts/ado_pr_review.py get-prior-pr-comments \
+python3 "$ADO_SCRIPT" discover-claude-md \
+  --work-dir "/tmp/pr_review_${PR_ID}" \
+  --file-paths $CHANGED_FILES
+```
+
+Store the returned `claude_md_files` list. If non-empty, display: "Found N CLAUDE.md file(s): [paths]". Pass to each agent.
+
+### 2.6 — Git History Context
+
+```bash
+python3 "$ADO_SCRIPT" get-git-context \
+  --work-dir "/tmp/pr_review_${PR_ID}" \
+  --file-paths $CHANGED_FILES
+```
+
+If the work dir does not exist (no clone was performed), skip this step gracefully — git history context is advisory only.
+
+Store the returned `history` array. Display the summary line. Pass to agents.
+
+### 2.7 — Prior PR Comments
+
+```bash
+python3 "$ADO_SCRIPT" get-prior-pr-comments \
   --pr-id "$PR_ID" --repo "$REPO" --project "$PROJECT"
 ```
 
-Store the returned `related_prs` array. Display: "Found N related closed PRs with review history". Pass to agents to detect repeated patterns that reviewers have flagged before.
+Store the returned `related_prs` array. Display: "Found N related closed PRs with review history". Pass to agents.
 
 ## Step 3: Summarize PR Context
 
@@ -129,6 +239,7 @@ Display a clean summary before starting the review:
 Author:  Alice Dev <alice@company.com>
 Branch:  feature/oauth2 → main
 Created: 2026-03-20
+Iterations: 2 (LATEST_ITER=2, used for inline comment anchoring)
 
 Files changed (4):
   M  src/auth/oauth.py          (+25 / -5)
@@ -136,40 +247,56 @@ Files changed (4):
   M  tests/test_auth.py         (+15 / -3)
   D  src/auth/basic_auth.py     (+0  / -120)
 
-Skipping: [none]
+Skipping: package-lock.json (generated)
 ```
 
 Automatically skip (exclude from review, note in summary):
 - Binary files (no diff content)
-- Generated/lock files: `package-lock.json`, `yarn.lock`, `*.min.js`, `*.pb.go`, `*.generated.*`, `go.sum`
+- Generated/lock files: `package-lock.json`, `yarn.lock`, `*.min.js`, `*.pb.go`, `*.generated.*`, `go.sum`, `swagger.json` (if auto-generated)
 
 ## Step 4: Determine Applicable Agents
 
-Parse `--aspects` (default: `all`). If `--focus <dim>` is provided, add it as an emphasis hint passed to every agent.
+Parse `--aspects` (default: `all`). If `--focus <dim>` is provided, add it as an emphasis hint to every agent.
 
-Select agents based on what changed in the PR:
+**Fast-path exclusions** — skip an agent if the diff gives it nothing to do:
+
+| Agent | Skip if |
+|-------|---------|
+| **silent-failure-hunter** | No `try`, `except`, `catch`, `.catch(`, `rescue` in diff |
+| **type-design-analyzer** | No new `class`, `interface`, `dataclass`, `@dataclass`, `struct` in diff |
+| **comment-analyzer** | No `#`, `"""`, `'''`, `//`, `/*` changes in diff |
+| **code-simplifier** | Total changed lines < 20 |
+| **pr-test-analyzer** | No new source files and no new functions in diff |
+
+Select remaining agents based on what changed:
 
 | Condition | Agent |
 |-----------|-------|
 | Always | **code-reviewer** — general quality, CLAUDE.md compliance, security |
-| Test files changed (`test_*.py`, `*.test.ts`, `*.spec.*`) | **pr-test-analyzer** |
+| Test files changed (`test_*.py`, `*.test.ts`, `*.spec.*`) OR new source files | **pr-test-analyzer** |
 | Comments or docs added/modified | **comment-analyzer** |
-| Error handling blocks changed (`try/catch`, `except`, `.catch(`) | **silent-failure-hunter** |
+| Error handling blocks changed | **silent-failure-hunter** |
 | New types, interfaces, or data models added | **type-design-analyzer** |
-| `--aspects simplify` or `all` (as a final pass) | **code-simplifier** |
+| `--aspects simplify` or `all` and changed lines ≥ 20 | **code-simplifier** |
 
-Display: "Running N agents: [list]"
+Display: "Running N agents in parallel: [list]"
 
 ## Step 5: Launch Review Agents
 
 Pass the following context to every agent invocation:
-- **diff_full** — the unified diff from Step 2 (agents analyze `+` lines; use context lines for flow analysis)
-- **CLAUDE.md paths** from Step 2.5 (agents read applicable files before analyzing each changed file)
-- **git history** from Step 2.6 (flags fragile files with bug-fix commit history)
-- **prior PR threads** from Step 2.7 (detects repeated reviewer patterns)
-- **--focus hint** if provided (agent applies extra scrutiny to that dimension)
+- **diff hunks only** — the unified diff from Step 2c (NOT full file contents; `+`/`-` lines plus 8 lines context)
+- **CLAUDE.md paths** from Step 2.5
+- **git history** from Step 2.6
+- **prior PR threads** from Step 2.7
+- **--focus hint** if provided
 
-Run agents **sequentially** by default (each report complete before the next). If the user passed `--aspects all parallel`, launch all agents simultaneously.
+**Run agents in parallel by default** — launch all selected agents in a single message as concurrent Agent tool calls. All agents are independent and analyse the same diff; there is no ordering dependency between them.
+
+Use `--sequential` flag to opt into one-at-a-time mode (useful for debugging or token budget constraints).
+
+**Model assignment:**
+- `code-reviewer`, `silent-failure-hunter`, `pr-test-analyzer`, `type-design-analyzer` → **sonnet** (reasoning required)
+- `code-simplifier`, `comment-analyzer` → **haiku** (text pattern matching only; 5× faster, same quality for these tasks)
 
 ### Agent Responsibilities
 
@@ -199,7 +326,7 @@ Run agents **sequentially** by default (each report complete before the next). I
 - Missing invariant enforcement at construction time
 - Overly permissive types that allow invalid states
 
-**code-simplifier** — polish pass (runs last):
+**code-simplifier** — polish pass:
 - Functions exceeding ~30 lines with multiple distinct concerns
 - Duplicated logic that should be extracted into a shared helper
 - Complex conditionals that can be simplified
@@ -237,7 +364,7 @@ Output the review using only issues that survived the confidence filter, in this
 ## Code Review: PR #456 — Add OAuth2 flow
 
 **Author:** Alice Dev  |  **Branch:** feature/oauth2 → main  |  **4 files changed**
-**Agents:** code-reviewer, pr-test-analyzer, silent-failure-hunter
+**Agents:** code-reviewer, pr-test-analyzer, silent-failure-hunter (parallel)
 
 ---
 
@@ -259,7 +386,7 @@ Output the review using only issues that survived the confidence filter, in this
   `get_permission(user_id)` is called inside the `for user_id in user_ids` loop at line 34.
   **Fix:** Replace with `get_permissions_bulk(user_ids)` and look up in a dict, reducing N queries to 1.
 
-- **[src/auth/token_store.py:0]** `Tests` [pr-test-analyzer] — No test file found for `token_store.py`.
+- **[src/auth/token_store.py:1]** `Tests` [pr-test-analyzer] — No test file found for `token_store.py`.
   **Fix:** Add `tests/test_token_store.py` covering storage, retrieval, and expiry logic.
 
 ---
@@ -279,7 +406,7 @@ Output the review using only issues that survived the confidence filter, in this
 ---
 
 ### Skipped Files
-- (none)
+- package-lock.json (generated)
 
 ---
 
@@ -310,95 +437,149 @@ Wait for user response. Map responses to a filter:
 - `3` → include `critical` only
 - `4` or `no` or `skip` → stop here, do not post anything
 
-## Step 9: Post Comments
+## Step 9: Post Inline Comments
 
-Build the filtered comments list. Write it to a temp file using the Write tool:
+**Critical implementation notes — read before posting:**
 
-File path: `/tmp/pr_review_comments_${PR_ID}.json`
+1. **Always use the raw ADO REST API** — do NOT use `ado_pr_review.py add-comments`. The Python SDK sets `firstComparingIteration == secondComparingIteration` (same iteration vs. itself = empty diff = comments appear as general threads, not inline). There is no workaround inside the script.
 
-Format:
-```json
-{
-  "pr_id": 456,
-  "repo": "myrepo",
-  "project": "myproject",
-  "overall_status": "request_changes",
-  "comments": [
-    {
-      "file_path": "src/auth/oauth.py",
-      "line": 42,
-      "line_end": 42,
-      "side": "right",
-      "severity": "critical",
-      "category": "security",
-      "content": "Token logged in plain text. logger.info(f'access_token={token}') at line 42 will expose tokens in CI logs. Fix: remove this log line or replace with logger.info(\"OAuth token acquired\")."
-    },
-    {
-      "file_path": null,
-      "line": null,
-      "line_end": null,
-      "side": null,
-      "severity": "info",
-      "category": "overall",
-      "content": "2 critical issues must be resolved before merge. Test coverage for src/auth/token_store.py appears absent."
-    }
-  ]
+2. **File paths must start with `/`** — `threadContext.filePath` must be `/src/auth/oauth.py`, not `src/auth/oauth.py`. ADO silently accepts the bare form but will not render it inline.
+
+3. **iterationContext must span a real diff** — `firstComparingIteration` must be less than `secondComparingIteration`. Use `FIRST_ITER` (captured in Step 2a) for first and `LATEST_ITER` for second.
+
+4. **Summary/overall comments** (no file anchor) — omit `threadContext` and `pullRequestThreadContext` entirely for the overall review summary. These correctly post as general threads.
+
+5. **Clean up stale threads before retrying** — if a previous posting attempt left incorrect threads (e.g. general instead of inline), resolve them first using `resolve-thread` before reposting. Never leave duplicate threads open.
+
+### Posting implementation
+
+```python
+import json, urllib.request
+
+THREADS_URL = f"{ORG}/{PROJECT}/_apis/git/repositories/{REPO}/pullRequests/{PR_ID}/threads?api-version=7.1"
+
+SEVERITY_BADGE = {
+    "critical":   "🔴 [CRITICAL]",
+    "warning":    "🟡 [WARNING]",
+    "suggestion": "🔵 [SUGGESTION]",
+    "nit":        "⚪ [NIT]",
+    "info":       "ℹ️ [INFO]",
 }
+
+def post_thread(file_path, line, content, severity="info"):
+    badge = SEVERITY_BADGE.get(severity, "[INFO]")
+    body = {"comments": [{"content": f"{badge} {content}", "commentType": 1}], "status": 1}
+
+    if file_path and line:
+        # Inline comment — requires leading / and correct iterationContext
+        assert file_path.startswith("/"), f"file_path must start with /: {file_path}"
+        body["threadContext"] = {
+            "filePath": file_path,
+            "rightFileStart": {"line": int(line), "offset": 1},
+            "rightFileEnd":   {"line": int(line), "offset": 200},
+        }
+        body["pullRequestThreadContext"] = {
+            "changeTrackingId": 1,
+            "iterationContext": {
+                "firstComparingIteration":  FIRST_ITER,   # e.g. 1
+                "secondComparingIteration": LATEST_ITER,  # e.g. 2
+            }
+        }
+    # else: general thread — omit threadContext entirely (correct for overall summary)
+
+    data = json.dumps(body).encode()
+    req = urllib.request.Request(THREADS_URL, data=data, headers={
+        "Authorization": f"Basic {B64}",
+        "Content-Type": "application/json",
+    })
+    with urllib.request.urlopen(req) as resp:
+        return json.load(resp)
+
+# Post each comment and verify inline anchoring
+results = []
+for comment in filtered_comments:
+    result = post_thread(
+        file_path=comment.get("file_path"),   # must start with / if set
+        line=comment.get("line"),
+        content=comment["content"],
+        severity=comment.get("severity", "info"),
+    )
+    thread_id = result.get("id")
+
+    # Verify the comment was anchored inline (not silently downgraded to general thread)
+    anchored = bool(result.get("threadContext", {}).get("filePath"))
+    status = "posted_inline" if anchored else "posted_general"
+    if comment.get("file_path") and not anchored:
+        status = "WARN: expected inline but got general thread"
+
+    results.append({
+        "thread_id": thread_id,
+        "file": comment.get("file_path"),
+        "line": comment.get("line"),
+        "status": status,
+    })
 ```
 
-**Line number guidance:** Use the line number in the **head/new file** (right side) for all added or modified lines. For deletions, use `"side": "left"`. Derive line numbers from `@@` hunk headers in the unified diff — `@@ -old_start,count +new_start,count @@` tells you the new file line starts at `new_start`.
-
-**overall_status** values: `"approve"`, `"approve_with_suggestions"`, `"request_changes"`.
-
-Then run:
-```bash
-python3 plugins/engineering/scripts/ado_pr_review.py add-comments \
-  --pr-id "$PR_ID" \
-  --repo "$REPO" \
-  --project "$PROJECT" \
-  --comments-file "/tmp/pr_review_comments_${PR_ID}.json"
-```
-
-Parse the output. Note any failures.
+**If any comment shows `WARN: expected inline but got general thread`:**
+- Check that `file_path` starts with `/`
+- Check that `firstComparingIteration < secondComparingIteration`
+- Check that the line number falls within the diff for iterations `FIRST_ITER → LATEST_ITER`
+- Resolve the incorrect thread, fix the parameters, and repost
 
 ## Step 10: Final Summary + Cleanup
 
 ```
 ## Review Complete — PR #456
 
-  Agents run:       code-reviewer, pr-test-analyzer, silent-failure-hunter
-  Comments posted:  4 of 5
-  Failed:           1 (src/auth/oauth.py:42 — line not in diff range)
+  Agents run:       code-reviewer, pr-test-analyzer, silent-failure-hunter (parallel)
+  Model used:       sonnet (code-reviewer, pr-test-analyzer), haiku (code-simplifier)
+  Comments posted:  7 inline + 1 general summary
+  Failed/degraded:  0
   Overall:          REQUEST CHANGES
   CLAUDE.md rules checked: 2 file(s)
-  Git history: 4 files analyzed, 1 bug-related commit found
-  Prior PR threads reviewed: 3 related PRs
+  Git history:      4 files analyzed, 1 bug-related commit found
+  Prior PR threads: 3 related PRs reviewed
+  Iterations used:  firstComparingIteration=1, secondComparingIteration=2
 
   PR link: https://dev.azure.com/myorg/myproject/_git/myrepo/pullrequest/456
 ```
 
-If any comments failed, list the file:line and suggest the user manually add them in the ADO UI.
+If any comments failed to anchor inline, list each one with file:line and instruct the user to add them manually in the ADO Files tab.
 
-Clean up the clone directory:
-```bash
-rm -rf "$WORK_DIR"
-```
+No `WORK_DIR` to clean up (no git clone was performed).
 
 ## Error Handling Reference
 
 | Error | Response |
 |-------|----------|
+| `AZURE_PERSONAL_ACCESS_TOKEN` not set | Auto-source from `~/.zshrc` / `~/.bashrc`; print export commands and stop if still missing |
+| `ado_pr_review.py` not found at hardcoded path | Search `~/.claude/plugins/cache/**/ado_pr_review.py`; use newest match |
 | `list-my-prs` returns `total_prs: 0` | "No active PRs found where you are a reviewer." |
-| `get-pr-diff` has empty `diff_full` and non-empty `errors` | Report the error; stop |
-| `diff_full` truncated | Note in review summary: "Diff truncated at 200KB — review may be incomplete" |
-| `add-comments` returns 403 error | "PAT is missing Code (Read) or Pull Request Threads (Read+Write) scopes. Update your PAT and retry." |
-| PR URL cannot be parsed | "Cannot parse PR URL. Please provide `--pr-id`, `--repo`, and `--project` explicitly." |
-| Binary-only PR (all files have no diff) | "This PR contains only binary file changes. No code review performed." |
+| Items API returns 404 for a file | File is new (added) or deleted — treat missing side as empty string for diff |
+| `diff_full` is empty (all skipped files) | "This PR contains only generated or binary file changes. No code review performed." |
+| `post_thread` returns HTTP 403 | "PAT is missing Pull Request Threads (Read+Write) scope. Update your PAT and retry." |
+| Comment posts as general thread instead of inline | Verify: (1) `file_path` starts with `/`, (2) `firstComparingIteration < secondComparingIteration`, (3) line is in the diff for that iteration range |
+| PR URL cannot be parsed | "Cannot parse PR URL. Provide `--pr-id`, `--repo`, and `--project` explicitly." |
+| PR is draft | "PR #N is a draft — skipping review." |
+| PR is abandoned or completed | "PR #N is closed — skipping review." |
+
+## Timing Budget
+
+Target end-to-end time: **≤ 7 minutes** for a typical PR (< 20 files, < 500 lines changed).
+
+| Phase | Target |
+|-------|--------|
+| Steps 0–2: metadata + diff via REST API | ≤ 30 sec |
+| Steps 2.5 + 2.6 + 2.7 (parallel) | ≤ 30 sec |
+| Agents (parallel, diff-hunks only) | ≤ 5 min |
+| Steps 8–9: confirm + post | ≤ 30 sec |
+
+If a single agent exceeds 4 minutes, check that only diff hunks (not full file contents) were passed to it.
 
 ## Usage Examples
 
 ```bash
-# Full multi-agent review from PR URL
+# Full multi-agent parallel review from PR URL
 /engineering:pr-review https://dev.azure.com/myorg/myproject/_git/myrepo/pullrequest/456
 
 # Review by explicit coordinates
@@ -410,6 +591,9 @@ rm -rf "$WORK_DIR"
 # Run only test and error-handling agents
 /engineering:pr-review --aspects tests,errors https://dev.azure.com/myorg/myproject/_git/myrepo/pullrequest/456
 
-# List and select a PR, then run full review
+# Sequential mode for debugging
+/engineering:pr-review --sequential https://dev.azure.com/myorg/myproject/_git/myrepo/pullrequest/456
+
+# List and select a PR interactively, then run full review
 /engineering:pr-review
 ```
