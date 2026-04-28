@@ -43,14 +43,14 @@ If still missing after sourcing, print the exact export commands needed and stop
 Before any other step, resolve the helper script location and validate environment:
 
 ```python
-import os, subprocess, sys
+import os, subprocess, sys, shlex
 
 # 1. Resolve script path — check plugin cache first, fall back to repo-relative
 import glob
-candidates = sorted(glob.glob(os.path.expanduser(
+candidates = glob.glob(os.path.expanduser(
     "~/.claude/plugins/cache/*/engineering/*/scripts/ado_pr_review.py"
-)), reverse=True)
-ADO_SCRIPT = candidates[0] if candidates else "plugins/engineering/scripts/ado_pr_review.py"
+))
+ADO_SCRIPT = max(candidates, key=os.path.getmtime) if candidates else "plugins/engineering/scripts/ado_pr_review.py"
 
 if not os.path.exists(ADO_SCRIPT):
     print(f"ERROR: ado_pr_review.py not found. Checked: {ADO_SCRIPT}")
@@ -67,7 +67,7 @@ if not os.environ.get("AZURE_PERSONAL_ACCESS_TOKEN"):
         expanded = os.path.expanduser(profile)
         if os.path.exists(expanded) and os.path.exists(shell_path):
             result = subprocess.run(
-                f"source {expanded} && env", shell=True, capture_output=True, text=True, executable=shell_path
+                f"source {shlex.quote(expanded)} && env", shell=True, capture_output=True, text=True, executable=shell_path
             )
             if result.returncode != 0:
                 source_errors.append(
@@ -103,11 +103,11 @@ B64 = base64.b64encode(f":{PAT}".encode()).decode()
 Parse `$ARGUMENTS` for a PR URL or explicit `--pr-id`/`--repo`/`--project` flags.
 
 **If a PR URL is provided** (e.g. `https://dev.azure.com/org/proj/_git/repo/pullrequest/456`):
-→ Extract `ORG_URL`, `PROJECT`, `REPO`, `PR_ID` from the URL and proceed to Step 2.
+→ Extract `ORG`, `PROJECT`, `REPO`, `PR_ID` from the URL and proceed to Step 2.
 
-**If no URL and no `--pr-id`** — list PRs assigned to the current user:
+**If no URL and no `--pr-id`** — list PRs assigned to the current user (`AZURE_DEVOPS_PROJECT` must be set for this mode):
 ```bash
-python3 "$ADO_SCRIPT" list-my-prs
+python3 "$ADO_SCRIPT" list-my-prs --project "$AZURE_DEVOPS_PROJECT"
 ```
 Parse the JSON output. If `total_prs` is 0, respond: "No active PRs found where you are a reviewer." and stop.
 
@@ -173,7 +173,7 @@ changed_files = [
 **Do NOT use `get-pr-diff` / git clone** — it fails in many environments due to hostname construction issues. Instead, fetch file content directly and build the diff in Python:
 
 ```python
-import difflib, urllib.parse, concurrent.futures
+import difflib, urllib.parse, urllib.error, concurrent.futures
 
 def fetch_file(path, commit):
     encoded = urllib.parse.quote(path)
@@ -186,8 +186,10 @@ def fetch_file(path, commit):
         if isinstance(result, dict):
             return json.dumps(result, indent=2)
         return result or ""
-    except Exception:
-        return ""
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return ""  # File added or deleted — treat missing side as empty
+        raise  # 403, 500, network errors should surface
 
 def build_file_diff(path):
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
@@ -251,7 +253,13 @@ if result_25.returncode == 0:
         print(f"Found {len(claude_md_files)} CLAUDE.md file(s): {claude_md_files}")
 else:
     claude_md_files = []
-    # Non-zero is expected when work-dir doesn't exist (no clone performed)
+    # Only suppress INVALID_DIR (work-dir doesn't exist); surface all other failures
+    try:
+        err_data = json.loads(result_25.stdout)
+        if err_data.get("code") != "INVALID_DIR":
+            print(f"WARN: discover-claude-md failed: {err_data}")
+    except (json.JSONDecodeError, ValueError):
+        print(f"WARN: discover-claude-md failed (exit {result_25.returncode}): {result_25.stderr.strip() or result_25.stdout.strip()}")
 ```
 
 Store the returned `claude_md_files` list. If non-empty, display: "Found N CLAUDE.md file(s): [paths]". Pass to each agent.
@@ -272,7 +280,13 @@ if result_26.returncode == 0:
         print(f"Git history: {git_context.get('summary', '')}")
 else:
     history = []
-    # Skip gracefully when work-dir doesn't exist (no clone performed)
+    # Only suppress INVALID_DIR (work-dir doesn't exist); surface all other failures
+    try:
+        err_data = json.loads(result_26.stdout)
+        if err_data.get("code") != "INVALID_DIR":
+            print(f"WARN: get-git-context failed: {err_data}")
+    except (json.JSONDecodeError, ValueError):
+        print(f"WARN: get-git-context failed (exit {result_26.returncode}): {result_26.stderr.strip() or result_26.stdout.strip()}")
 ```
 
 Store the returned `history` array. Display the summary line. Pass to agents.
@@ -515,11 +529,11 @@ import json, urllib.request
 THREADS_URL = f"{ORG}/{PROJECT}/_apis/git/repositories/{REPO}/pullRequests/{PR_ID}/threads?api-version=7.1"
 
 SEVERITY_BADGE = {
-    "critical":   "🔴 [CRITICAL]",
-    "warning":    "🟡 [WARNING]",
-    "suggestion": "🔵 [SUGGESTION]",
-    "nit":        "⚪ [NIT]",
-    "info":       "ℹ️ [INFO]",
+    "critical":   "[CRITICAL]",
+    "warning":    "[WARNING]",
+    "suggestion": "[SUGGESTION]",
+    "nit":        "[NIT]",
+    "info":       "[INFO]",
 }
 
 def post_thread(file_path, line, content, severity="info"):
@@ -528,7 +542,8 @@ def post_thread(file_path, line, content, severity="info"):
 
     if file_path and line:
         # Inline comment — requires leading / and correct iterationContext
-        assert file_path.startswith("/"), f"file_path must start with /: {file_path}"
+        if not file_path.startswith("/"):
+            raise ValueError(f"file_path must start with /: {file_path}")
         body["threadContext"] = {
             "filePath": file_path,
             "rightFileStart": {"line": int(line), "offset": 1},
