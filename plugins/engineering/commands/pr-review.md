@@ -20,7 +20,9 @@ PAT scopes required: **Code (Read)**, **Pull Request Threads (Read & Write)**.
 
 **Environment auto-sourcing:** If `AZURE_PERSONAL_ACCESS_TOKEN` is not set, attempt to source it automatically before failing:
 ```bash
-[ -z "$AZURE_PERSONAL_ACCESS_TOKEN" ] && source ~/.zshrc 2>/dev/null || source ~/.bashrc 2>/dev/null
+if [ -z "$AZURE_PERSONAL_ACCESS_TOKEN" ]; then
+  source ~/.zshrc 2>/dev/null || source ~/.bashrc 2>/dev/null
+fi
 ```
 If still missing after sourcing, print the exact export commands needed and stop.
 
@@ -55,23 +57,38 @@ if not os.path.exists(ADO_SCRIPT):
     sys.exit(1)
 
 # 2. Validate env vars — auto-source shell profile if missing
+source_errors = []
 if not os.environ.get("AZURE_PERSONAL_ACCESS_TOKEN"):
-    for profile in ["~/.zshrc", "~/.bashrc", "~/.bash_profile"]:
+    for profile, shell_path in [
+        ("~/.zshrc", "/bin/zsh"),
+        ("~/.bashrc", "/bin/bash"),
+        ("~/.bash_profile", "/bin/bash"),
+    ]:
         expanded = os.path.expanduser(profile)
-        if os.path.exists(expanded):
+        if os.path.exists(expanded) and os.path.exists(shell_path):
             result = subprocess.run(
-                f"source {expanded} && env", shell=True, capture_output=True, text=True, executable="/bin/zsh"
+                f"source {expanded} && env", shell=True, capture_output=True, text=True, executable=shell_path
             )
+            if result.returncode != 0:
+                source_errors.append(
+                    f"Failed to source {expanded} with {shell_path}: {result.stderr.strip() or 'unknown error'}"
+                )
+                continue
             for line in result.stdout.splitlines():
                 if "=" in line:
                     k, _, v = line.partition("=")
                     if k in ("AZURE_PERSONAL_ACCESS_TOKEN", "AZURE_DEVOPS_ORG_URL", "AZURE_DEVOPS_PROJECT"):
                         os.environ[k] = v
-            break
+            if os.environ.get("AZURE_PERSONAL_ACCESS_TOKEN"):
+                break
 
 PAT = os.environ.get("AZURE_PERSONAL_ACCESS_TOKEN", "")
 ORG = os.environ.get("AZURE_DEVOPS_ORG_URL", "")
 if not PAT or not ORG:
+    if source_errors:
+        print("Auto-sourcing failed:")
+        for error in source_errors:
+            print(f"  {error}")
     print("ERROR: AZURE_DEVOPS_ORG_URL and AZURE_PERSONAL_ACCESS_TOKEN must be set.")
     print('  export AZURE_DEVOPS_ORG_URL="https://dev.azure.com/your-org"')
     print('  export AZURE_PERSONAL_ACCESS_TOKEN="your-pat"')
@@ -116,7 +133,17 @@ def ado_get(path):
     url = f"{ORG}/{PROJECT}/_apis/git/repositories/{REPO}/{path}"
     req = urllib.request.Request(url, headers={"Authorization": f"Basic {B64}"})
     with urllib.request.urlopen(req) as r:
-        return json.load(r)
+        body = r.read()
+        charset = r.headers.get_content_charset() or "utf-8"
+        # Try JSON first (covers application/json and mistyped responses);
+        # fall back to text then raw bytes for file-content endpoints.
+        try:
+            return json.loads(body.decode(charset))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            try:
+                return body.decode(charset)
+            except UnicodeDecodeError:
+                return body
 
 pr = ado_get(f"pullRequests/{PR_ID}?api-version=7.1")
 SOURCE_COMMIT = pr["lastMergeSourceCommit"]["commitId"]
@@ -151,9 +178,14 @@ import difflib, urllib.parse, concurrent.futures
 def fetch_file(path, commit):
     encoded = urllib.parse.quote(path)
     try:
-        return ado_get(
+        result = ado_get(
             f"items?path={encoded}&version={commit}&versionType=commit&api-version=7.1"
         )
+        if isinstance(result, (bytes, bytearray)):
+            return result.decode("utf-8", errors="replace")
+        if isinstance(result, dict):
+            return json.dumps(result, indent=2)
+        return result or ""
     except Exception:
         return ""
 
@@ -201,23 +233,47 @@ Launch all three commands **in parallel** (single message, multiple tool calls).
 
 ### 2.5 — CLAUDE.md Discovery
 
-```bash
-python3 "$ADO_SCRIPT" discover-claude-md \
-  --work-dir "/tmp/pr_review_${PR_ID}" \
-  --file-paths $CHANGED_FILES
+```python
+import subprocess, sys
+
+# Steps 2.5 and 2.6 are advisory — skip gracefully if the script reports INVALID_DIR
+# (no git clone was performed, so work-dir will not exist)
+result_25 = subprocess.run(
+    [sys.executable, ADO_SCRIPT, "discover-claude-md",
+     "--work-dir", f"/tmp/pr_review_{PR_ID}",
+     "--file-paths"] + changed_files,
+    capture_output=True, text=True,
+)
+if result_25.returncode == 0:
+    claude_md_data = json.loads(result_25.stdout)
+    claude_md_files = claude_md_data.get("claude_md_files", [])
+    if claude_md_files:
+        print(f"Found {len(claude_md_files)} CLAUDE.md file(s): {claude_md_files}")
+else:
+    claude_md_files = []
+    # Non-zero is expected when work-dir doesn't exist (no clone performed)
 ```
 
 Store the returned `claude_md_files` list. If non-empty, display: "Found N CLAUDE.md file(s): [paths]". Pass to each agent.
 
 ### 2.6 — Git History Context
 
-```bash
-python3 "$ADO_SCRIPT" get-git-context \
-  --work-dir "/tmp/pr_review_${PR_ID}" \
-  --file-paths $CHANGED_FILES
+```python
+result_26 = subprocess.run(
+    [sys.executable, ADO_SCRIPT, "get-git-context",
+     "--work-dir", f"/tmp/pr_review_{PR_ID}",
+     "--file-paths"] + changed_files,
+    capture_output=True, text=True,
+)
+if result_26.returncode == 0:
+    git_context = json.loads(result_26.stdout)
+    history = git_context.get("history", [])
+    if history:
+        print(f"Git history: {git_context.get('summary', '')}")
+else:
+    history = []
+    # Skip gracefully when work-dir doesn't exist (no clone performed)
 ```
-
-If the work dir does not exist (no clone was performed), skip this step gracefully — git history context is advisory only.
 
 Store the returned `history` array. Display the summary line. Pass to agents.
 
@@ -441,7 +497,7 @@ Wait for user response. Map responses to a filter:
 
 **Critical implementation notes — read before posting:**
 
-1. **Always use the raw ADO REST API** — do NOT use `ado_pr_review.py add-comments`. The Python SDK sets `firstComparingIteration == secondComparingIteration` (same iteration vs. itself = empty diff = comments appear as general threads, not inline). There is no workaround inside the script.
+1. **Always use the raw ADO REST API** — do NOT use `ado_pr_review.py add-comments`. The script posts threads via `create_thread` with only `thread_context` and does not set `pullRequestThreadContext` / `iterationContext`, which means comments appear as general threads rather than inline anchors. The implementation below includes both fields and correctly spans a real diff range.
 
 2. **File paths must start with `/`** — `threadContext.filePath` must be `/src/auth/oauth.py`, not `src/auth/oauth.py`. ADO silently accepts the bare form but will not render it inline.
 
