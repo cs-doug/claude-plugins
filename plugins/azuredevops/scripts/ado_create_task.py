@@ -105,13 +105,9 @@ def main():
     args = parser.parse_args()
 
     # Auth
-    org_url = os.environ.get("AZURE_DEVOPS_ORG_URL")
+    org_url = os.environ.get("AZURE_DEVOPS_ORG_URL", "https://dev.azure.com/CoreStack-Tech")
     pat = os.environ.get("AZURE_PERSONAL_ACCESS_TOKEN")
-    project = args.project or os.environ.get("AZURE_DEVOPS_PROJECT")
-
-    if not org_url:
-        print("ERROR: AZURE_DEVOPS_ORG_URL environment variable not set")
-        sys.exit(1)
+    project = args.project or os.environ.get("AZURE_DEVOPS_PROJECT", "Product_Mgmt")
     if not pat:
         print("ERROR: AZURE_PERSONAL_ACCESS_TOKEN environment variable not set")
         sys.exit(1)

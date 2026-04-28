@@ -128,18 +128,28 @@ LATEST_ITER = max(i["id"] for i in iterations)
 FIRST_ITER  = min(i["id"] for i in iterations)   # typically 1
 ```
 
-### 2b. Fetch changed files list
+### 2b. Fetch changed files list + changeTrackingId map
 
 ```python
+# IMPORTANT: use compareTo=1 to get the full PR diff (all iterations 1→LATEST),
+# not just the delta of the latest push. This also returns the changeTrackingId
+# needed for inline comment anchoring in Step 9.
 changes_resp = ado_get(
-    f"pullRequests/{PR_ID}/iterations/{LATEST_ITER}/changes?api-version=7.1"
+    f"pullRequests/{PR_ID}/iterations/{LATEST_ITER}/changes?compareTo=1&api-version=7.1"
 )
-changed_files = [
-    c["item"]["path"]
-    for c in changes_resp.get("changeEntries", [])
-    if not c["item"].get("isFolder")
-]
+
+changed_files = []
+FILE_TRACKING = {}   # filePath → changeTrackingId (required for Step 9)
+
+for c in changes_resp.get("changeEntries", []):
+    item = c.get("item", {})
+    path = item.get("path")
+    if path and not item.get("isFolder"):
+        changed_files.append(path)
+        FILE_TRACKING[path] = c.get("changeTrackingId")
 ```
+
+> **Why `FILE_TRACKING` matters:** ADO assigns a unique `changeTrackingId` to every changed file. Using the wrong ID (e.g. `1` for all files) silently redirects ALL comments to whichever file happens to have that ID — typically `.gitignore` or the first alphabetical entry. Always look up the correct ID per file from this map.
 
 ### 2c. Reconstruct diff via REST API (no git clone needed)
 
@@ -443,13 +453,15 @@ Wait for user response. Map responses to a filter:
 
 1. **Always use the raw ADO REST API** — do NOT use `ado_pr_review.py add-comments`. The Python SDK sets `firstComparingIteration == secondComparingIteration` (same iteration vs. itself = empty diff = comments appear as general threads, not inline). There is no workaround inside the script.
 
-2. **File paths must start with `/`** — `threadContext.filePath` must be `/src/auth/oauth.py`, not `src/auth/oauth.py`. ADO silently accepts the bare form but will not render it inline.
+2. **`changeTrackingId` must be per-file from Step 2b — NEVER hardcode it to `1`** — ADO assigns a unique `changeTrackingId` to each changed file. Hardcoding `1` silently routes every comment to whichever file has that ID (often `.gitignore`). Always use `FILE_TRACKING[file_path]` built in Step 2b.
 
-3. **iterationContext must span a real diff** — `firstComparingIteration` must be less than `secondComparingIteration`. Use `FIRST_ITER` (captured in Step 2a) for first and `LATEST_ITER` for second.
+3. **File paths must start with `/`** — `threadContext.filePath` must be `/src/auth/oauth.py`, not `src/auth/oauth.py`. ADO silently accepts the bare form but will not render it inline.
 
-4. **Summary/overall comments** (no file anchor) — omit `threadContext` and `pullRequestThreadContext` entirely for the overall review summary. These correctly post as general threads.
+4. **iterationContext must span a real diff** — `firstComparingIteration` must be less than `secondComparingIteration`. Use `FIRST_ITER` (captured in Step 2a) for first and `LATEST_ITER` for second.
 
-5. **Clean up stale threads before retrying** — if a previous posting attempt left incorrect threads (e.g. general instead of inline), resolve them first using `resolve-thread` before reposting. Never leave duplicate threads open.
+5. **Summary/overall comments** (no file anchor) — omit `threadContext` and `pullRequestThreadContext` entirely for the overall review summary. These correctly post as general threads.
+
+6. **Clean up stale threads before retrying** — if a previous posting attempt left incorrect threads (e.g. on the wrong file), PATCH them to status `4` (Closed) before reposting. Never leave duplicate threads open.
 
 ### Posting implementation
 
@@ -459,11 +471,11 @@ import json, urllib.request
 THREADS_URL = f"{ORG}/{PROJECT}/_apis/git/repositories/{REPO}/pullRequests/{PR_ID}/threads?api-version=7.1"
 
 SEVERITY_BADGE = {
-    "critical":   "🔴 [CRITICAL]",
-    "warning":    "🟡 [WARNING]",
-    "suggestion": "🔵 [SUGGESTION]",
-    "nit":        "⚪ [NIT]",
-    "info":       "ℹ️ [INFO]",
+    "critical":   "[CRITICAL]",
+    "warning":    "[WARNING]",
+    "suggestion": "[SUGGESTION]",
+    "nit":        "[NIT]",
+    "info":       "[INFO]",
 }
 
 def post_thread(file_path, line, content, severity="info"):
@@ -471,18 +483,27 @@ def post_thread(file_path, line, content, severity="info"):
     body = {"comments": [{"content": f"{badge} {content}", "commentType": 1}], "status": 1}
 
     if file_path and line:
-        # Inline comment — requires leading / and correct iterationContext
-        assert file_path.startswith("/"), f"file_path must start with /: {file_path}"
+        # Inline comment — all three fields are mandatory
+        if not file_path.startswith("/"):
+            raise ValueError(f"file_path must start with /: {file_path}")
+
+        tracking_id = FILE_TRACKING.get(file_path)
+        if tracking_id is None:
+            raise ValueError(
+                f"No changeTrackingId for {file_path}. "
+                "File may not be in this PR's diff, or FILE_TRACKING was not built in Step 2b."
+            )
+
         body["threadContext"] = {
             "filePath": file_path,
             "rightFileStart": {"line": int(line), "offset": 1},
             "rightFileEnd":   {"line": int(line), "offset": 200},
         }
         body["pullRequestThreadContext"] = {
-            "changeTrackingId": 1,
+            "changeTrackingId": tracking_id,   # per-file from FILE_TRACKING — never hardcode 1
             "iterationContext": {
                 "firstComparingIteration":  FIRST_ITER,   # e.g. 1
-                "secondComparingIteration": LATEST_ITER,  # e.g. 2
+                "secondComparingIteration": LATEST_ITER,  # e.g. 5
             }
         }
     # else: general thread — omit threadContext entirely (correct for overall summary)
@@ -498,33 +519,41 @@ def post_thread(file_path, line, content, severity="info"):
 # Post each comment and verify inline anchoring
 results = []
 for comment in filtered_comments:
+    intended_file = comment.get("file_path")   # must start with / if set
     result = post_thread(
-        file_path=comment.get("file_path"),   # must start with / if set
+        file_path=intended_file,
         line=comment.get("line"),
         content=comment["content"],
         severity=comment.get("severity", "info"),
     )
     thread_id = result.get("id")
 
-    # Verify the comment was anchored inline (not silently downgraded to general thread)
-    anchored = bool(result.get("threadContext", {}).get("filePath"))
-    status = "posted_inline" if anchored else "posted_general"
-    if comment.get("file_path") and not anchored:
+    # Verify the comment landed on the CORRECT file, not silently redirected
+    # ADO returns threadContext even when the comment went to the wrong file,
+    # so check the returned filePath matches what we intended.
+    returned_file = result.get("threadContext", {}).get("filePath")
+    if intended_file and returned_file != intended_file:
+        status = f"WARN: posted to {returned_file} instead of {intended_file}"
+    elif intended_file and returned_file:
+        status = "posted_inline"
+    elif intended_file and not returned_file:
         status = "WARN: expected inline but got general thread"
+    else:
+        status = "posted_general"
 
     results.append({
         "thread_id": thread_id,
-        "file": comment.get("file_path"),
+        "file": intended_file,
         "line": comment.get("line"),
         "status": status,
     })
 ```
 
-**If any comment shows `WARN: expected inline but got general thread`:**
-- Check that `file_path` starts with `/`
-- Check that `firstComparingIteration < secondComparingIteration`
+**If any comment shows a `WARN:`:**
+- `posted to X instead of Y` → `changeTrackingId` was wrong; rebuild `FILE_TRACKING` from Step 2b and retry
+- `expected inline but got general thread` → check `file_path` starts with `/` and `firstComparingIteration < secondComparingIteration`
 - Check that the line number falls within the diff for iterations `FIRST_ITER → LATEST_ITER`
-- Resolve the incorrect thread, fix the parameters, and repost
+- PATCH wrong threads to status `4` (Closed), fix parameters, and repost
 
 ## Step 10: Final Summary + Cleanup
 
@@ -558,7 +587,8 @@ No `WORK_DIR` to clean up (no git clone was performed).
 | Items API returns 404 for a file | File is new (added) or deleted — treat missing side as empty string for diff |
 | `diff_full` is empty (all skipped files) | "This PR contains only generated or binary file changes. No code review performed." |
 | `post_thread` returns HTTP 403 | "PAT is missing Pull Request Threads (Read+Write) scope. Update your PAT and retry." |
-| Comment posts as general thread instead of inline | Verify: (1) `file_path` starts with `/`, (2) `firstComparingIteration < secondComparingIteration`, (3) line is in the diff for that iteration range |
+| Comment lands on wrong file (e.g. `.gitignore`) | `changeTrackingId` was wrong — never hardcode `1`. Rebuild `FILE_TRACKING` from Step 2b (`/iterations/{LATEST}/changes?compareTo=1`) and retry with the correct per-file ID |
+| Comment posts as general thread instead of inline | Verify: (1) `file_path` starts with `/`, (2) `firstComparingIteration < secondComparingIteration`, (3) `changeTrackingId` matches the file, (4) line is in the diff for that iteration range |
 | PR URL cannot be parsed | "Cannot parse PR URL. Provide `--pr-id`, `--repo`, and `--project` explicitly." |
 | PR is draft | "PR #N is a draft — skipping review." |
 | PR is abandoned or completed | "PR #N is closed — skipping review." |

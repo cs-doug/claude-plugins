@@ -65,12 +65,10 @@ except ImportError:
 # ---------------------------------------------------------------------------
 
 def get_env():
-    org_url = os.environ.get("AZURE_DEVOPS_ORG_URL", "").rstrip("/")
+    org_url = os.environ.get("AZURE_DEVOPS_ORG_URL", "https://dev.azure.com/CoreStack-Tech").rstrip("/")
     pat = os.environ.get("AZURE_PERSONAL_ACCESS_TOKEN", "")
-    project = os.environ.get("AZURE_DEVOPS_PROJECT", "")
+    project = os.environ.get("AZURE_DEVOPS_PROJECT", "Product_Mgmt")
     errors = []
-    if not org_url:
-        errors.append("AZURE_DEVOPS_ORG_URL not set")
     if not pat:
         errors.append("AZURE_PERSONAL_ACCESS_TOKEN not set")
     if errors:
