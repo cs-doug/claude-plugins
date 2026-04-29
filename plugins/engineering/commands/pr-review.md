@@ -449,111 +449,59 @@ Wait for user response. Map responses to a filter:
 
 ## Step 9: Post Inline Comments
 
-**Critical implementation notes — read before posting:**
+**ALWAYS use `ado_pr_review.py add-comments` with a JSON file. Never write custom REST or SDK code to post comments — the script handles all auth, inline anchoring, and error reporting correctly.**
 
-1. **Always use the raw ADO REST API** — do NOT use `ado_pr_review.py add-comments`. The Python SDK sets `firstComparingIteration == secondComparingIteration` (same iteration vs. itself = empty diff = comments appear as general threads, not inline). There is no workaround inside the script.
+### Step 9a — Build the comments JSON file
 
-2. **`changeTrackingId` must be per-file from Step 2b — NEVER hardcode it to `1`** — ADO assigns a unique `changeTrackingId` to each changed file. Hardcoding `1` silently routes every comment to whichever file has that ID (often `.gitignore`). Always use `FILE_TRACKING[file_path]` built in Step 2b.
+Write all filtered comments to `/tmp/pr_review_<PR_ID>_comments.json`:
 
-3. **File paths must start with `/`** — `threadContext.filePath` must be `/src/auth/oauth.py`, not `src/auth/oauth.py`. ADO silently accepts the bare form but will not render it inline.
-
-4. **iterationContext must span a real diff** — `firstComparingIteration` must be less than `secondComparingIteration`. Use `FIRST_ITER` (captured in Step 2a) for first and `LATEST_ITER` for second.
-
-5. **Summary/overall comments** (no file anchor) — omit `threadContext` and `pullRequestThreadContext` entirely for the overall review summary. These correctly post as general threads.
-
-6. **Clean up stale threads before retrying** — if a previous posting attempt left incorrect threads (e.g. on the wrong file), PATCH them to status `4` (Closed) before reposting. Never leave duplicate threads open.
-
-### Posting implementation
-
-```python
-import json, urllib.request
-
-THREADS_URL = f"{ORG}/{PROJECT}/_apis/git/repositories/{REPO}/pullRequests/{PR_ID}/threads?api-version=7.1"
-
-SEVERITY_BADGE = {
-    "critical":   "[CRITICAL]",
-    "warning":    "[WARNING]",
-    "suggestion": "[SUGGESTION]",
-    "nit":        "[NIT]",
-    "info":       "[INFO]",
+```json
+{
+  "comments": [
+    {
+      "file_path": "/src/auth/oauth.py",
+      "line": 42,
+      "severity": "critical",
+      "category": "Security",
+      "content": "Explanation and fix here."
+    },
+    {
+      "file_path": "/src/auth/oauth.py",
+      "line": 88,
+      "severity": "warning",
+      "category": "Correctness",
+      "content": "Another finding."
+    }
+  ]
 }
-
-def post_thread(file_path, line, content, severity="info"):
-    badge = SEVERITY_BADGE.get(severity, "[INFO]")
-    body = {"comments": [{"content": f"{badge} {content}", "commentType": 1}], "status": 1}
-
-    if file_path and line:
-        # Inline comment — all three fields are mandatory
-        if not file_path.startswith("/"):
-            raise ValueError(f"file_path must start with /: {file_path}")
-
-        tracking_id = FILE_TRACKING.get(file_path)
-        if tracking_id is None:
-            raise ValueError(
-                f"No changeTrackingId for {file_path}. "
-                "File may not be in this PR's diff, or FILE_TRACKING was not built in Step 2b."
-            )
-
-        body["threadContext"] = {
-            "filePath": file_path,
-            "rightFileStart": {"line": int(line), "offset": 1},
-            "rightFileEnd":   {"line": int(line), "offset": 200},
-        }
-        body["pullRequestThreadContext"] = {
-            "changeTrackingId": tracking_id,   # per-file from FILE_TRACKING — never hardcode 1
-            "iterationContext": {
-                "firstComparingIteration":  FIRST_ITER,   # e.g. 1
-                "secondComparingIteration": LATEST_ITER,  # e.g. 5
-            }
-        }
-    # else: general thread — omit threadContext entirely (correct for overall summary)
-
-    data = json.dumps(body).encode()
-    req = urllib.request.Request(THREADS_URL, data=data, headers={
-        "Authorization": f"Basic {B64}",
-        "Content-Type": "application/json",
-    })
-    with urllib.request.urlopen(req) as resp:
-        return json.load(resp)
-
-# Post each comment and verify inline anchoring
-results = []
-for comment in filtered_comments:
-    intended_file = comment.get("file_path")   # must start with / if set
-    result = post_thread(
-        file_path=intended_file,
-        line=comment.get("line"),
-        content=comment["content"],
-        severity=comment.get("severity", "info"),
-    )
-    thread_id = result.get("id")
-
-    # Verify the comment landed on the CORRECT file, not silently redirected
-    # ADO returns threadContext even when the comment went to the wrong file,
-    # so check the returned filePath matches what we intended.
-    returned_file = result.get("threadContext", {}).get("filePath")
-    if intended_file and returned_file != intended_file:
-        status = f"WARN: posted to {returned_file} instead of {intended_file}"
-    elif intended_file and returned_file:
-        status = "posted_inline"
-    elif intended_file and not returned_file:
-        status = "WARN: expected inline but got general thread"
-    else:
-        status = "posted_general"
-
-    results.append({
-        "thread_id": thread_id,
-        "file": intended_file,
-        "line": comment.get("line"),
-        "status": status,
-    })
 ```
 
-**If any comment shows a `WARN:`:**
-- `posted to X instead of Y` → `changeTrackingId` was wrong; rebuild `FILE_TRACKING` from Step 2b and retry
-- `expected inline but got general thread` → check `file_path` starts with `/` and `firstComparingIteration < secondComparingIteration`
-- Check that the line number falls within the diff for iterations `FIRST_ITER → LATEST_ITER`
-- PATCH wrong threads to status `4` (Closed), fix parameters, and repost
+Fields per comment:
+- `file_path` — must start with `/` (e.g. `/ai_agent/mcp_server/foo.py`)
+- `line` — integer line number in the new file; omit (or set `null`) for file-level comments
+- `severity` — `critical` / `warning` / `suggestion` / `nit`
+- `category` — short label (Security, Correctness, CLAUDE.md, Tests, Design, etc.)
+- `content` — full Markdown comment body including fix suggestion
+
+### Step 9b — Post via the script
+
+```bash
+python3 "$ADO_SCRIPT" add-comments \
+  --pr-id "$PR_ID" --repo "$REPO" --project "$PROJECT" \
+  --comments-file /tmp/pr_review_${PR_ID}_comments.json
+```
+
+The script posts all comments as inline file-anchored threads when `file_path` + `line` are provided. Check the JSON output for `"posted": N, "failed": 0`.
+
+### Step 9c — Dry run first (optional sanity check)
+
+Add `--dry-run` to preview what would be posted without making any API calls:
+
+```bash
+python3 "$ADO_SCRIPT" add-comments \
+  --pr-id "$PR_ID" --repo "$REPO" --project "$PROJECT" \
+  --comments-file /tmp/pr_review_${PR_ID}_comments.json --dry-run
+```
 
 ## Step 10: Final Summary + Cleanup
 
