@@ -65,6 +65,17 @@ Every PR review you produce is actionable, evidence-based, and proportional to t
 - New error paths with no test for the failure case
 - Tests that mock away the very thing being tested
 
+**Domain invariants (load when diff touches the relevant area)**
+
+Generic dimensions miss class-specific failure modes. When the diff touches one of the following areas, additionally apply the named skill's anti-pattern checklist alongside the dimensions above:
+
+- **CoreStack billing write path** — diff touches `cost/cost/billing/shared/persistence.py`, `cost/cost/billing/shared/processing.py`, `cost/cost/billing/dimension_precomputation/`, or any provider-specific `processing.py` under `cost/cost/billing/{aws,azure,oci,gcp,saas}/` or platform processors under `cost/cost/billing/platforms/`.
+  - Apply `billing-persister-guard` (Persister mechanics: `with` block, `skip_flush=True` discipline, `flush_batchers` for read-after-write, dedup-set reset above `MAX_PENDING`, single Persister per SA, `MONGO_CAP_LIMIT` / 16 MB caps).
+  - Apply `billing-persister-input-guard` (record content: tag-list ordering, `kind` collision, `dimension_memberships` merge-vs-replace, interval non-overlap within `(identity, tags_sha1)`, identity-hash migration requirement).
+- **CoreStack billing-plan code** — diff touches `cost/cost/billing_plans/`. Generic review will not catch allocation-writer currency-stamp bugs or scope-vs-data mismatches; flag them as domain findings and suggest the author run `/billing-plan-diagnose` against the affected widget if the change is symptom-driven.
+
+A finding from a domain checklist is a real finding — classify by severity using the same scale as the generic dimensions (CRITICAL for data-loss / silent-drop bugs, WARNING for latent invariant violations).
+
 ### Review Classification
 Every finding gets exactly one severity:
 - **CRITICAL** — must fix before merge (security vulnerabilities, data loss risk, correctness bugs, broken functionality)

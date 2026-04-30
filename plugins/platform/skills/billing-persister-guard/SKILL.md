@@ -37,9 +37,11 @@ modes below affect read-only queries.
  `Persister.MAX_PENDING` (5000) — unless you passed `skip_flush=True`.
 - `skip_flush=True` is a **borrow, not a gift**. If you pass it, you own an
  explicit `flush()` before the logical batch ends. Skipping the final flush
- drops every pending write queued behind the borrow; reprocess paths that
- batch multiple `add_flat_entries(..., skip_flush=True)` calls (Bug 122312
- class) must always end with an explicit `flush()`.
+ drops every pending write queued behind the borrow. Reprocess paths that
+ batch multiple `add_flat_entries(..., skip_flush=True)` calls and forget
+ the terminal flush silently lose every pending write — observed at scale
+ in production (ADO 122312); always end the logical batch with an explicit
+ `flush()`.
 - **Reads after writes need `flush_batchers(level=…)`.** `find_records`,
  `stream_records`, and `get_identities` see only flushed state. If you just
  wrote in the same scope and now want to read it back, flush first.
@@ -72,8 +74,8 @@ modes below affect read-only queries.
  differently from `_seen_extras`/`_seen_tags`. Do **not** assume parity.
 - Summary/extras/tags inserts are gated inside `_store` — they only fire
  when the identity has no existing records for the period, or when
- `tags_sha1` actually changed. Do not add a code path that bypasses
- these guards (Task 114248 fix).
+ `tags_sha1` actually changed. Bypassing this gate produces duplicate
+ summary/extras/tags rows on every flush (ADO 114248).
 
 ### 5. Concurrency and scale
 
@@ -89,10 +91,11 @@ modes below affect read-only queries.
 
 ## Required verification before declaring done
 
+Activate the cost venv (see `cost/README` for setup), then from the repo
+root:
+
 ```bash
-REPO_ROOT=$(git rev-parse --show-toplevel)
-cd "$REPO_ROOT" && PYTHONPATH=cost:cost/cost:shared \
- cost/venv_3.12/bin/pytest \
+PYTHONPATH=cost:cost/cost:shared python -m pytest \
  cost/tests/cost/billing/dimension_precomputation/unit/test_reprocessing.py \
  cost/tests/cost/billing/dimension_precomputation/integration/test_persistence_integration.py \
  cost/tests/cost/test_persistence.py \
@@ -126,15 +129,22 @@ Scan the change against each. Any box checked is a defect, not a style nit.
 
 ## References
 
-Grep by name rather than line number — numbers drift between branches.
+Grep by name. Line numbers drift between branches; function names don't.
 
-- `class Persister`, `def __exit__`, `def flush`, `def flush_batchers`,
- `def add_entries`, `def add_flat_entries`, `def find_records` in
- `cost/cost/billing/shared/persistence.py`.
-- `_stamp_and_group_entries`, `_read_flushed_entries` in
- `cost/cost/billing/shared/processing.py`.
-- Seed bugs — the evidence base for the invariants above:
- ADO 122312, 121092, 114248.
+- `cost/cost/billing/shared/persistence.py`
+  - `Persister`, `Persister.__exit__`, `Persister.flush`,
+    `Persister.flush_batchers` — context-manager and flush mechanics.
+  - `Persister.add_entries`, `Persister.add_flat_entries` —
+    return `tuple[ObjectId, list[bytes]]`; auto-flush at `MAX_PENDING`
+    unless `skip_flush=True`.
+  - `Persister.find_records`, `Persister.stream_records_by_query`,
+    `Persister.get_identities` — read paths; require `flush_batchers`
+    after writes in the same scope.
+  - `Persister._store` — gates summary/extras/tags inserts on the
+    existing-records check; do not bypass.
+- `cost/cost/billing/shared/processing.py`
+  - `_stamp_and_group_entries`, `_read_flushed_entries` — reprocess-path
+    pre-stamp grouping and post-flush re-read.
 
 ## See also
 
@@ -144,9 +154,10 @@ Grep by name rather than line number — numbers drift between branches.
  this skill.
 
 Also real rules, but not about the Persister contract. If your change
-touches any of these, check the relevant bug/task rather than this skill:
+touches any of these, investigate independently:
 
-- Per-account job serialization — Task 122816.
+- Per-account job serialization (enforced upstream by the job framework;
+  do not break it at the application layer — ADO 122816).
 - Kubernetes platform storage (`DefaultPlatformStorage` vs `DefaultStorage`).
 - Cost-center aggregation scope (`master_account_ids` vs `tenant_ids`).
 - `TagLimiter` skipped-tags hygiene across syncs.

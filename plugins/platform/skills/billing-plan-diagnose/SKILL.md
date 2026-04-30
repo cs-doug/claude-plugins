@@ -1,6 +1,6 @@
 ---
 name: billing-plan-diagnose
-description: Triggers when a user reports a CoreStack billing-plan (DCC / cost-center / allocation / dimension-grouping) widget showing 0 or no series for a specific cost center or currency. Walks through the 8-step playbook that separates "plan didn't apply" from "plan applied but allocated nothing" from "rows exist but filter drops them." Use when the symptom looks like "DCC is $0" / "dimension widget empty for cost center X" / "CC currency AUD shows A$0" / "billing plan not producing output". Complements `billing-plan-scope-probe` (scope-match probe) and `billing-plan-dev2-repro` (live repro).
+description: Triggers when a user reports a CoreStack billing-plan (DCC — Dimension Cost Center / allocation / dimension-grouping) widget showing 0 or no series for a specific cost center or currency. Walks the 8-step playbook that separates "plan didn't apply" from "plan applied but allocated nothing" from "rows exist but filter drops them," and includes the live-repro recipe on dev2 when API-only diagnosis stalls. Use when the symptom looks like "DCC is $0" / "dimension widget empty for cost center X" / "CC currency AUD shows A$0" / "billing plan apply succeeded but no rows" / ADO 126780-class status-filter drops. Complements `billing-plan-scope-probe` (Step 2 scope probe). Not for: pure scope-match questions (use scope-probe directly).
 ---
 
 # Billing Plan Diagnose
@@ -36,7 +36,8 @@ hours.
 
 - **Preview is read-only; dev2 is the live repro platform.** If the reproduction needs branch
  code running against live data, stop API-only preview diagnosis at the
- classification step and move to `/billing-plan-dev2-repro`.
+ classification step and move to the **Live repro on dev2** section
+ below.
 - **Don't conflate "working as written" with "working as designed."** Observing that the CC SA
  carries `currency=AUD` only proves the label was written. It does not
  prove allocated billing rows exist or are correctly stamped. The
@@ -81,9 +82,10 @@ Capture: `is_active`, `headVersion.sysId`, `releaseVersion.sysId`,
 `history`: `GET /v1/billing_plans/{plan_sys_id}/history`.
 
 **Reminder.** `statuses[]` on the version is per-SA **billing-sync**
-status, not plan-apply progress. Cite `cost/cost/billing_plans/actions.py:225-241`
-(`get_account_execution_status` reads `service_account.get_syncer`). So
-`in_progress=24, na=24` tells you nothing about whether allocation ran.
+status, not plan-apply progress. `get_account_execution_status` in
+`cost/cost/billing_plans/actions.py` reads `service_account.get_syncer`.
+So `in_progress=24, na=24` tells you nothing about whether allocation
+ran.
 
 ### Step 2 — Scope reality check (does the rule match any source line items?)
 
@@ -159,9 +161,10 @@ Watch:
 
 ### Step 5 — L1 / L1_SLIM / L2 row counts for the target CC
 
-The allocation writer at `cost/cost/billing_plans/rules.py:830` sets
-`new_line_item.service_account_id = target` (the CC). `:832` sets
-`delegate_service_account_id` to the source. Therefore:
+The allocation writer (`_allocate_by_adjustment_factors` in
+`cost/cost/billing_plans/rules.py`) sets
+`new_line_item.service_account_id = target` (the CC) and
+`new_line_item.delegate_service_account_id` to the source. Therefore:
 
 ```
 billing_{prefix}line_items_l2.count({
@@ -171,9 +174,10 @@ billing_{prefix}line_items_l2.count({
 ```
 
 Prefix is cluster-specific. `list-collections` to find
-`billing_<prefix>_line_items_l1`, `_l1_slim`, `_l2`. Cite
-`cost/cost/billing/shared/persistence.py:1198` — trend endpoint reads
-`billing_{prefix}line_items_l2` by default.
+`billing_<prefix>_line_items_l1`, `_l1_slim`, `_l2`. The trend endpoint
+reads `billing_{prefix}_line_items_l2` by default — see
+`Persister.__init__` and `_select_line_items_collection` in
+`cost/cost/billing/shared/persistence.py`.
 
 Matrix of outcomes:
 
@@ -210,10 +214,10 @@ Then repeat **without** the `filters` block. Four outcomes:
 - Both empty → rows don't exist at L2 (go back to Step 5).
 - Filtered empty, unfiltered non-zero → rows stamped with a different
  currency. The widget's `CurrencyQueryOperator` is a pure Mongo `$in`
- selector on the record's stored `currency` field
- (`cost/cost/billing/provider/__init__.py:615-620`). Classify as
- "stamp bug at the writer" — the branch fix may be insufficient or not
- running.
+ selector on the record's stored `currency` field — see
+ `_handle_currencies` in `cost/cost/billing/provider/__init__.py`.
+ Classify as "stamp bug at the writer" — the branch fix may be
+ insufficient or not running.
 - Both non-zero → widget is fine at aggregation. If the UI still shows 0,
  replay the **actual** widget call (DevTools) — granularity, date
  window, or service-account-status filter may differ.
@@ -229,10 +233,11 @@ If the widget request carries
 `{"__type": "ServiceAccountStatusQueryOperator", "statuses": [...]}`
 and the CC SA's `status` is not in that list, the SA is dropped before
 the row query even runs. CC SAs are created with
-`status=ServiceAccountStatus.NOT_ONBOARDED`
-(`cost/cost/billing_plans/rules.py:2280`, `:2306`). Widget filters that
-assume `ACTIVE/ONBOARDED` will drop every CC. Cross-reference ADO
-126780.
+`status=ServiceAccountStatus.NOT_ONBOARDED` inside
+`_create_cost_center_dimension_account` in
+`cost/cost/billing_plans/rules.py` (two assignments: one for the parent
+dimension CC, one for the grouping-rule CC). Widget filters that assume
+`ACTIVE/ONBOARDED` will drop every CC. Cross-reference ADO 126780.
 
 Quick check:
 
@@ -255,8 +260,9 @@ next action:
 - **(3) L1→L2 not promoted** — separate pipeline bug; file independently.
 - **(4) Stamp wrong at writer** — the `rules.py` fix (pass
  `line_item.currency`, not `target.currency`) is the fix. Verify via
- `/billing-plan-dev2-repro`. Look for the test-discrimination pattern
- (unit tests that mock `fetch_service_account` and don't exercise
+ the **Live repro on dev2** section below. Look for the
+ test-discrimination pattern (unit tests that mock
+ `fetch_service_account` and don't exercise
  `_create_cost_center_dimension_account` — see "Unit-test-non-discriminator"
  below).
 - **(5) Widget drops CC SA by status** — frontend filter fix; cross-file
@@ -279,77 +285,232 @@ verification with:
 2. If it passes pre-fix, its mocks absorb the change — it's
  documentation, not verification.
 
+## Live repro on dev2 (when API-only diagnosis stalls)
+
+Preview is read-only — you cannot deploy branch code there. To verify
+that a branch's writer produces rows with the right currency / keys /
+shape, run a live repro on dev2.
+
+**Mutates dev2 state.** Coordinates plan-version creation,
+`finance_daemon` invocation, and CC SA creation. Tag any test
+plan-version with a recognizable prefix (e.g. `[REPRO-<ado_id>] …`) so
+cleanup is unambiguous later.
+
+### 1. Pick a non-USD source SA with live line items
+
+Refresh the candidate list before relying on it:
+
+```js
+// pseudocode for dev2 Mongo MCP
+find({
+ database: "billing_and_cost_analytics",
+ collection: "service_accounts",
+ query: {currency: {"$ne": "USD"}},
+ projection: {_id: 1, name: 1, currency: 1, tenant_id: 1}
+})
+```
+
+Confirm the chosen SA still has rows in the target window:
+
+```js
+count({
+ database: "billing_and_cost_analytics",
+ collection: "billing_<prefix>_line_items_l2",
+ query: {
+ service_account_id: ObjectId("<source_sa_id>"),
+ usage_start: {"$gte": ISODate("<window start>"),
+ "$lt": ISODate("<window end>")}
+ }
+})
+```
+
+If zero, widen the window or pick a different SA. `finance_daemon`
+allocates; it does not ingest raw billing — it cannot backfill an SA
+with no line items.
+
+### 2. Compose the plan version
+
+Highest-signal test is a **currency mismatch** between the source line
+item and the target's declared currency. Pre-fix code stamped CC
+currency from `target`; post-fix from `line_item`. Forcing a mismatch
+makes the two paths produce different observable outputs (new CC
+created vs existing CC reused).
+
+The full request-body shape, field-name traps, and a minimal working
+example live in `_shared/billing-plan-version-shape.md`. The cheap path
+is to GET the existing head version, copy its `details` block, mutate
+the leaves you want to change, and POST it as a new version with
+`predecessor.sysId = <existing_head_version_sys_id>`. Promote with
+`PATCH …/make_head` and `PATCH …/make_release`.
+
+### 3. Confirm scope before triggering the daemon
+
+Run `/billing-plan-scope-probe` against the new version's scope. If
+scope-as-filters returns zero on the source SA in the chosen window,
+the daemon run will produce nothing regardless of allocator
+correctness. Fix the scope first.
+
+### 4. Trigger finance_daemon
+
+```
+POST {BASE}/v1/cost/finance_daemon/{source_sa_id}
+Body:
+{
+ "backfill_month_start": "<MM-YYYY>",
+ "backfill_month_end": "<MM-YYYY>"
+}
+```
+
+Window format is `MM-YYYY`, not `YYYY-MM`. Note the dispatched
+`BackgroundJobPayloadForCloudUsageBilling` job id from the 200
+response.
+
+### 5. Watch the job
+
+```js
+find({
+ database: "billing_and_cost_analytics",
+ collection: "background_jobs",
+ query: {"_id": ObjectId("<job_id>")},
+ projection: {status: 1, execution_start: 1, last_log_entry: 1,
+ ended_at: 1, finished_at: 1, error: 1}
+})
+```
+
+`status="Pending"` with `execution_start` set and `last_log_entry`
+advancing → running, keep polling. `Succeeded` / `ended_at` /
+`finished_at` → terminal success. `Failed` with `error` populated →
+read the error and the log entries; the repro stalls here until fixed.
+
+### 6. Verification chain
+
+**(a) CC SA creation.** CC service accounts live in
+`heatstack.service_account_details`, not in
+`billing_and_cost_analytics.service_accounts` (which is empty on dev2).
+
+```js
+find({
+ database: "heatstack",
+ collection: "service_account_details",
+ query: {
+ name: {"$regex": "^CostCenter_<dimension>(_.*)?$"},
+ created_at: {"$gte": <job_start_time>}
+ },
+ projection: {name: 1, currency: 1, status: 1, created_at: 1,
+ native_details: 1, tenant_id: 1, parent_id: 1}
+})
+```
+
+Post-fix expectation: new CC SAs stamped with
+`currency=<source_line_item_currency>`, `status="NotOnboarded"`. If a
+new USD CC appeared under an INR source, the fix did not reach the
+SA-creation path — investigate `_create_cost_center_dimension_account`
+in `cost/cost/billing_plans/rules.py` and its callers (the `equal_allocation`,
+`percentage_allocation`, `proportional_to_*_allocation` family inside
+`BillingRuleExecutor`).
+
+**(b) L1 rows (authoritative for the writer).** L2 promotion may lag;
+L1 is what the allocator wrote.
+
+```js
+find({
+ database: "billing_and_cost_analytics",
+ collection: "billing_<prefix>_line_items_l1",
+ query: {service_account_id: ObjectId("<new_cc_sa_id>")},
+ projection: {service_account_id: 1, delegate_service_account_id: 1,
+ currency: 1, series: 1, usage_start: 1, usage_end: 1},
+ limit: 5
+})
+```
+
+Expected: rows keyed on the new CC SA, `delegate_service_account_id`
+pointing at the source, `currency` matching the source line item.
+
+**(c) L2 rows (post-promotion).**
+
+```js
+count({
+ database: "billing_and_cost_analytics",
+ collection: "billing_<prefix>_line_items_l2",
+ query: {service_account_id: ObjectId("<new_cc_sa_id>")}
+})
+```
+
+Until promotion runs, `/v2/billing/aggregation/trend` against the new
+CC returns empty even though the writer succeeded.
+
+**(d) API reflection (post-promotion).**
+
+```json
+POST {BASE}/v2/billing/aggregation/trend
+Body:
+{
+ "start_date": "<window start>",
+ "end_date": "<window end>",
+ "granularity": 86400,
+ "billing_source": "dimension_true_cost",
+ "service_account_ids": ["<new_cc_sa_id>"],
+ "filters": {"__type": "CurrencyQueryOperator",
+ "currencies": ["<source_currency>"]}
+}
+```
+
+Expected: non-zero totals. Repeat without `filters` — both should be
+non-zero if the writer stamped correctly.
+
+### 7. Outcome matrix
+
+| Observation | Diagnosis |
+|---|---|
+| New CC SA with source currency; L1 rows stamped source currency | Post-fix writer correct. Close fix branch with dev2 evidence. |
+| Existing USD CC reused; all allocation landed on USD CC | Pre-fix behavior — fix not deployed or not reached on this path. |
+| New CC SA correct currency, but L1 rows stamped a different currency | Fix reached SA metadata; sibling writer still stamps wrong. Investigate `_allocate_by_adjustment_factors` and the `_clone_adjusted_line` / `_distribute_evenly*` writers in the same file. |
+| No new CC SA, no new L1 rows, scope probe passed | Plan-apply didn't reach the writer. Inspect `background_jobs.error` and `billing_plans_applied_versions` for the source SA. |
+| New L1 rows correct currency; L2 empty indefinitely | Promotion pipeline bug — independent of the currency fix; file separately. |
+
 ## Key code pointers
 
-Grep by name before citing line numbers — they drift.
+Grep by name. Line numbers drift; function names don't.
 
 - `cost/cost/billing_plans/rules.py`
- - `:830` — `new_line_item.service_account_id = target` (allocation writer keys on target CC).
- - `:832` — `new_line_item.delegate_service_account_id = line_item.delegate_service_account_id or line_item.service_account_id`.
- - `:2239-2319` — `_create_cost_center_dimension_account` (the fix site).
- - CC SAs created with `status=ServiceAccountStatus.NOT_ONBOARDED` inside `_create_cost_center_dimension_account` (grep for `ServiceAccountStatus.NOT_ONBOARDED` in that function; lines drift but there are two assignments — one for the parent dimension CC and one for the grouping-rule CC).
- - `_allocate_by_adjustment_factors` (around `:764`) and writers 1660-1840 — only path that emits `dimension_true_cost` rows.
-- `cost/cost/billing_plans/actions.py:225-241` — `get_account_execution_status`: `statuses[]` is per-SA billing-sync, not plan-apply.
-- `cost/cost/billing/shared/persistence.py:1198` — trend endpoint resolves `billing_{prefix}line_items_l2`.
-- `cost/cost/billing/provider/__init__.py:305-316` — `_handle_service_account_statuses` → `$in` on `service_account_id` via allowlist.
-- `cost/cost/billing/provider/__init__.py:615-620` — `_handle_currencies` → `$in` on stored `currency`. **Selector, not converter.**
-- `shared/corestack_external_sdk/models/billing_aggregation_trend_request.py` — canonical request shape.
-- `shared/corestack_external_sdk/models/query_operator_binary_logic.py` — `__type: QueryOperatorBinaryLogic`, `op` takes `"And"`/`"Or"`/`"Xor"` (not `AND`/`OR`/`XOR`).
+  - `BillingRuleExecutor._allocate_by_adjustment_factors` — only path
+    that emits `dimension_true_cost` rows. Sets
+    `service_account_id = target` (CC) and
+    `delegate_service_account_id = source` on the new line item.
+  - `BillingRuleExecutor._create_cost_center_dimension_account` —
+    creates CC SAs with `status=NOT_ONBOARDED`. Currency-fix site:
+    pass `line_item.currency`, not `target.currency`.
+  - `BillingRuleExecutor.equal_allocation`,
+    `percentage_allocation`, `proportional_to_spend_allocation`,
+    `proportional_to_platform_spend_allocation`,
+    `proportional_to_total_spend_allocation`,
+    `proportional_to_service_categories_allocation*` — call sites for
+    `_allocate_by_adjustment_factors`. If currency stamp is wrong only
+    on some allocation flavors, look here.
+- `cost/cost/billing_plans/actions.py`
+  - `get_account_execution_status` — `statuses[]` reads per-SA
+    billing-sync via `service_account.get_syncer`. Not plan-apply
+    progress.
+- `cost/cost/billing/shared/persistence.py`
+  - `Persister.__init__` and `_select_line_items_collection` —
+    trend endpoint resolves `billing_{prefix}_line_items_l2` by
+    default.
+- `cost/cost/billing/provider/__init__.py`
+  - `_handle_service_account_statuses` — `$in` allowlist on
+    `service_account_id`. Drops SAs whose status isn't in the request's
+    `statuses[]`.
+  - `_handle_currencies` — `$in` on stored `currency`. **Selector, not
+    converter.** Doesn't translate AUD→USD.
+- `shared/corestack_external_sdk/models/`
+  - `billing_aggregation_trend_request.py` — canonical request shape.
+  - `query_operator_binary_logic.py` — `op` takes `"And"`/`"Or"`/`"Xor"`
+    (capitalized); children are `a`/`b` (not `left`/`right`).
 
 ## See also
 
-- **`/billing-plan-scope-probe`** — Step 2 tool: submit a rule's scope as
- `filters` to see if it matches source line items.
-- **`/billing-plan-dev2-repro`** — Step 4-7 verification path when
- preview is exhausted: stand up a live repro on dev2 with a non-USD
- source SA, trigger `finance_daemon`, verify CC creation + allocation
- + currency stamp under branch code.
-
-## Working principles
-
-### Preview is read-only diagnostic; dev2 is the live repro platform
-
-Preview cannot be deployed on demand — we do not control what build is running there. Its role when verifying a fix is:
-
-- **Preview**: observe the current state of the repro, inspect data shape, identify characteristics/artifacts that help diagnose (e.g. wrong currency on a sub-account, identity hash shape, widget network call). Read-only.
-- **dev2**: platform for live repros. If we need to run the branch's code against realistic data, that's where we set up preconditions and trigger processing.
-
-**Why:** Preview deploys are governed by the release pipeline, not the engineer. Treating preview as "run my fix here" creates a false mental model and wastes cycles waiting for deploys or triggering processing that runs pre-fix code.
-
-**How to apply:** When planning verification for a bug with QA repro on preview, structure the plan as: (a) preview = diagnostic snapshot, (b) local unit test = mechanism check, (c) dev2 = live e2e if a live repro is still needed. Don't propose deploying to preview; don't propose changing state on preview beyond reads.
-
-### Don't conflate "working as written" with "working as designed"
-
-When a fix is deployed and its literal output matches the code (e.g., code says "stamp X with Y" and Y appears), that is **"working as written"** — tautologically true as long as the code runs at all. It is **not** evidence that the fix's design addresses the bug the user is actually reporting. "Working as designed" requires separately demonstrating that the change's literal effect corresponds to the mechanism that drives the observable symptom.
-
-**Why:** If I call literal-effect observation "the fix's mechanism is working" I make the next step look smaller than it is and set up a premature "done" claim. The user has to correct me, and we lose time re-scoping.
-
-**How to apply:** When a fix is deployed, separate two claims in any status write-up:
-
-- (A) *Did the deployed code produce the effect its diff claims?* — answerable by observation; tautological unless the code didn't run at all.
-- (B) *Does that effect close the user-observable bug?* — requires evidence from the downstream data path / user workflow, independent of (A).
-
-Never write "mechanism is working" based solely on (A). Write "literal effect observed" or "code is running as written" instead, and explicitly defer (B) as an open question until data-path evidence lands. Applies to CoreStack bug-fix verification in general.
-
-### CoreStack Pending means running
-
-In CoreStack's `background_jobs` MongoDB collection, `status="Pending"` stays set while the worker is actively executing the job — it is NOT the queued-waiting state. Evidence: job `69e16fa7983465481167d181` observed on 2026-04-16 with `execution_start` set, `worker_id="CostService @ cs-dev2-app-web-cus-01-vm"`, `last_log_entry` advancing, `updated_at` advancing, `status="Pending"` throughout. Log entries showed the worker processing account 9 of 11 at the time.
-
-**Why:** Caught me assuming the job hadn't started yet during a dev2 ingestion test run when I saw `Pending` 7 minutes post-trigger. Doug corrected me in-session.
-
-**How to apply:** To detect completion, watch `log_entries[]` for a final "processing completed" message, or poll for `ended_at` / `finished_at` fields. Don't infer running vs queued from `status`.
-
-### Don't declare API gaps as absolutes from a partial swagger scan
-
-Do not write a plan that frames endpoints as "gaps" / "doesn't exist publicly" based on a narrow swagger grep. Claims like "no `/v1/account_masters/*` endpoint" cause the user to push back because the right path was `/v1/master_accounts/*` all along (and `applied_version` state lives inside `billing_plans/version/{id}.statuses`, not at a separate URL).
-
-**Why:** Bad gap-claims poison the plan — they lead to unnecessary dev2 stand-up, unneeded DB queries, or phantom blockers. The user reads them and has to correct the same mistake every time.
-
-**How to apply:** Before the plan declares *any* API gap:
-1. Search swagger for at least three naming variants (`snake_case`, `camelCase`, reversed word order like `account_master` ↔ `master_account`).
-2. Scan by tag, not only by path substring (swagger paths tagged `BillingPlanDefinitions` / `BillingPlanDefinitionVersions` expose the full lifecycle even when path strings don't contain obvious keywords).
-3. Check whether the data is embedded in a sibling object (e.g., per-SA apply status lives on the plan version, not a separate `applied_versions` path).
-4. Only declare a gap when all of the above turn up nothing. If unsure, write "haven't located yet" not "doesn't exist."
-
-The CoreStack external API catalogues 738 paths in `cs-external-api/codegenerator/spec/swagger.json`; treat that as the authoritative source before making negative claims.
+- **`/billing-plan-scope-probe`** — Step 2 tool: submit a rule's scope
+  as `filters` to see if it matches source line items.
+- **`_shared/billing-plan-version-shape.md`** — request-body shape and
+  field-name traps for plan-version creation (used by Live repro
+  step 2).
 

@@ -55,7 +55,8 @@ call `add_entries` or `add_flat_entries`.
  `cost/cost/billing/dimension_precomputation/stamper.py`. Do not use
  `compute_and_write_memberships` in the same file — it replaces the
  full `dimension_memberships` list and wipes every dimension you did
- not include in the subset. Bug 122609 is this exact failure.
+ not include in the subset, silently discarding cross-dimension
+ attributions on every partial run (ADO 122609).
 - **Do not mutate** `dimension_memberships`, `tags`, or `extras` on a
  record after you have handed it to `Persister`, or between writes
  and reads in the same flush cycle. Post-hand-off mutations poison
@@ -67,17 +68,17 @@ call `add_entries` or `add_flat_entries`.
  `(identity, tags_sha1)` group must be pair-wise non-overlapping.
  `_reconcile` / `_merge_updates` in `persistence.py` merge adjacent
  intervals by `usage_start`/`usage_end` and `tags_sha1`; overlaps
- silently collapse distinct records. Task 121092 extended this split
- to honor `tags_sha1`, but the caller still owns the non-overlap
- property within each group.
-- **Provider-side date normalization happens at the boundary.** Example:
- AWS EDP discount classification (Task 120973) places
- `EDP_DISCOUNT` in the day-aligned class via
- `timestamp_aligned_with_granularity`. Every new provider transform
- that adjusts `usage_start` / `usage_end` must have a unit test
- asserting, for a synthetic input, that emitted intervals satisfy
+ silently collapse distinct records into one (ADO 121092 split
+ `_merge_updates` to honor `tags_sha1`; the caller still owns
+ non-overlap within each group).
+- **Provider-side date normalization happens at the boundary.** Provider
+ transforms that adjust `usage_start` / `usage_end` (e.g. AWS EDP
+ discount classification routing `EDP_DISCOUNT` through
+ `timestamp_aligned_with_granularity` — ADO 120973) must have a unit
+ test asserting, for a synthetic input, that emitted intervals satisfy
  `start < end` and are pair-wise non-overlapping within each
- `(identity, tags_sha1)` group.
+ `(identity, tags_sha1)` group. Without the test, an off-by-day in the
+ transform produces silent overlap collapse during reconciliation.
 - **Cutoff alignment.** Records at `cutoff_timestamp_start` /
  `cutoff_timestamp_end` get trimmed by `_merge_updates` inside
  `Persister`. Records that straddle the cutoff risk dropped halves —
@@ -87,10 +88,11 @@ call `add_entries` or `add_flat_entries`.
 
 - **Filter stale identities by `series_start` / `series_end`.** Skip
  identities whose latest activity is outside the current processing
- interval (Task 114248). This is a caller-side filter — distinct from
- `billing-persister-guard`'s Persister-side "existing records" gate. Doing it
- upstream avoids flooding `Persister` with untouched identities and
- prevents redundant summary/extras work.
+ interval. Without this filter, every reprocess cycle drags in dormant
+ identities and re-enqueues redundant summary/extras work; at scale
+ this saturates the batchers (caller-side filter introduced in
+ ADO 114248). Distinct from `billing-persister-guard`'s Persister-side
+ "existing records" gate inside `_store`.
 
 ### 5. Cross-batch pre-stamp grouping
 
@@ -98,9 +100,10 @@ call `add_entries` or `add_flat_entries`.
  across a sequence of `add_flat_entries(..., skip_flush=True)` calls,
  pre-compute the post-stamp hash in memory and **group entries by the
  post-stamp hash before flushing**. Convergent post-stamp hashes that
- surface across flush boundaries without a re-read cost Bug 122312 up
- to significant data loss. See `_stamp_and_group_entries` and
- `_read_flushed_entries` in
+ surface across flush boundaries without a re-read overwrite earlier
+ records with the convergent partial — observed at scale as significant
+ silent data loss in reprocess runs (ADO 122312). See
+ `_stamp_and_group_entries` and `_read_flushed_entries` in
  `cost/cost/billing/shared/processing.py` for the canonical pattern.
 - `billing-persister-guard` covers the re-read mechanics. This skill covers
  the caller's obligation to pre-stamp at all.
@@ -139,10 +142,11 @@ Every change that touches record shape must have tests asserting:
  is byte-identical across runs. If the formula changed, a migration
  covering existing rows ships in the same change.
 
+Activate the cost venv (see `cost/README` for setup), then from the repo
+root:
+
 ```bash
-REPO_ROOT=$(git rev-parse --show-toplevel)
-cd "$REPO_ROOT" && PYTHONPATH=cost:cost/cost:shared \
- cost/venv_3.12/bin/pytest \
+PYTHONPATH=cost:cost/cost:shared python -m pytest \
  cost/tests/cost/billing/dimension_precomputation/unit/test_reprocessing.py \
  cost/tests/cost/billing/dimension_precomputation/integration/test_persistence_integration.py \
  cost/tests/cost/test_persistence.py \
@@ -179,23 +183,30 @@ covers the mechanics of calling Persister and is complementary.
 
 ## References
 
-Grep by name, not line number.
+Grep by name. Line numbers drift; function names don't.
 
-- `compute_hash_on_key_value_pair`, `compute_hash_on_string_strict`,
- `generate_identities`, `timestamp_aligned_with_granularity` in
- `cost/cost/billing/shared/data_structures.py`.
-- `_add_entries_internal`, `add_entries`, `add_flat_entries`,
- `_reconcile`, `_merge_updates` in
- `cost/cost/billing/shared/persistence.py`.
-- `merge_dimension_memberships`, `compute_and_write_memberships` in
- `cost/cost/billing/dimension_precomputation/stamper.py`.
-- `_stamp_and_group_entries`, `_read_flushed_entries` in
- `cost/cost/billing/shared/processing.py`.
-- Migration script shape: `regenerate_identities` in
- `cost/tools/scripts/migrations/fix_billing_line_item_identities.py`
- and `cost/tools/scripts/migrations/update_l1_identity_sha1.py`.
-- Seed bugs: ADO 122312, 122609, 121092, 114248, 120973 (AWS EDP),
- 118430 (identity migration).
+- `cost/cost/billing/shared/data_structures.py`
+  - `compute_hash_on_key_value_pair`, `compute_hash_on_string_strict`,
+    `generate_identities`, `timestamp_aligned_with_granularity`.
+- `cost/cost/billing/shared/persistence.py`
+  - `Persister.add_entries`, `Persister.add_flat_entries` — call sites
+    governed by this skill's record-shape rules.
+  - `Persister._reconcile`, `Persister._merge_updates` — interval merge
+    that silently collapses overlapping records within
+    `(identity, tags_sha1)`.
+- `cost/cost/billing/dimension_precomputation/stamper.py`
+  - `merge_dimension_memberships` (subset reprocess; correct).
+  - `compute_and_write_memberships` (full replace; wipes unrelated
+    dimensions on subset use — do not call from subset paths).
+- `cost/cost/billing/shared/processing.py`
+  - `_stamp_and_group_entries`, `_read_flushed_entries` — reprocess
+    pre-stamp grouping and post-flush re-read.
+- Migration script shape (run when an identity-hash input changes):
+  `cost/tools/scripts/migrations/fix_billing_line_item_identities.py`
+  (`regenerate_identities`) and
+  `cost/tools/scripts/migrations/update_l1_identity_sha1.py`
+  (progress-tracking skeleton; identity-migration scaffolding from
+  ADO 118430).
 
 ## See also
 

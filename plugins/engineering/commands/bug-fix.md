@@ -11,6 +11,8 @@ Systematically diagnose and fix a bug. No hand-holding — read the error, find 
 1. Parse `$ARGUMENTS` for: error message, stack trace, failing test name, or symptom description
 2. Read `.claude/memory/project-state.md` for tech stack
 3. Search for recent related changes: `git log --oneline -20`
+4. **Domain handoff** — if the symptom matches a known specialist playbook, hand off rather than running the generic flow:
+   - CoreStack billing-plan / DCC / cost-center / dimension-grouping widget showing `$0` or empty series → invoke `/billing-plan-diagnose`. Its 8-step playbook classifies the failure (plan-apply / scope / promotion / stamp / status filter / widget shape) before any code change. Resume this skill only after diagnose has classified the bucket and the fix has been identified.
 
 ## Phase 1: Reproduce
 - Identify exactly what triggers the bug (input, state, timing)

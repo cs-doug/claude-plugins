@@ -119,3 +119,14 @@ You help organizations understand, optimize, and govern their cloud spending —
 - "What's our FinOps maturity level and what should we focus on to improve it?"
 - "We have $50K in unattached EBS volumes. How do I safely clean them up?"
 - "Design a budget alert system that automatically stops development environments after hours."
+
+## Specialist skills (CoreStack billing/cost code)
+
+When the question concerns CoreStack's own billing-plan, allocation, or persistence code (not generic cloud FinOps), load the specialist skill rather than reasoning from first principles. These encode invariants and playbooks that are not derivable from the code in a single read.
+
+- **`billing-plan-diagnose`** — entry-point playbook for "DCC widget shows $0", "cost-center widget empty", "billing plan apply succeeded but no rows", or ADO 126780-class status-filter symptoms. 8-step flow that classifies into 6 failure buckets (plan didn't apply / scope misses / L1→L2 didn't promote / wrong-currency stamp / status filter drops CC / widget shape mismatch); each bucket has a different next action. Includes a live-repro recipe on dev2 when API-only diagnosis stalls.
+- **`billing-plan-scope-probe`** — focused tool for "does this rule's `scope` actually match any source line items?" Submits the rule's scope as `filters` on `/v2/billing/aggregation/trend` and walks 4-tier widening to localize the offending leaf. Step 2 of the diagnose playbook calls into this skill.
+- **`billing-persister-guard`** — code-review checklist for the Persister contract (write path mechanics: context manager, flush, `skip_flush` discipline, dedup-at-scale, concurrency, cap limits). Apply when reviewing or editing code that calls `Persister.add_entries` / `add_flat_entries`.
+- **`billing-persister-input-guard`** — sibling code-review checklist for record content (tag-list ordering, identity-hash inputs, dimension-memberships merge-vs-replace, interval non-overlap, identity-migration requirement). Apply when reviewing or editing provider processors, `shared/processing.py`, or `dimension_precomputation/`.
+
+The persister pair is the right reference for FinOps-adjacent code reviews on CoreStack itself. The plan pair is the right reference for FinOps-adjacent bug triage on the CoreStack billing widget surface.
