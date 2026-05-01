@@ -1,0 +1,17 @@
+{
+  "name": "perf-toolkit",
+  "version": "0.1.0",
+  "description": "Investigate billing/cost dashboard performance issues across CoreStack environments. Includes storm diagnosis playbooks, schema reference for request_audit and background_jobs, multi-environment query templates, and a Grafana dashboard index.",
+  "author": {
+    "name": "CoreStack Engineering"
+  },
+  "keywords": [
+    "corestack",
+    "billing",
+    "performance",
+    "mongodb",
+    "grafana",
+    "cache-invalidation",
+    "sre"
+  ]
+}

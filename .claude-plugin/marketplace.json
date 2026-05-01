@@ -63,6 +63,13 @@
       "description": "Azure DevOps project management: create work items, build Feature→Story→Task hierarchies, sprint status, capacity planning, weekly status reports, and bulk import from PRD/TDD docs or ad-hoc descriptions",
       "version": "1.3.0",
       "category": "project-management"
+    },
+    {
+      "name": "perf-toolkit",
+      "source": "./plugins/perf-toolkit",
+      "description": "Performance investigation skills for CoreStack billing/cost dashboards: storm diagnosis playbook, request_audit/background_jobs schema reference with multi-environment query templates, and Grafana dashboard index",
+      "version": "0.1.0",
+      "category": "platform"
     }
   ]
 }
